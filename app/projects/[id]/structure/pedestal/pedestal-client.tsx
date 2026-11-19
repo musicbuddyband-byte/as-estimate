@@ -134,18 +134,25 @@ function compute(form: FormState): FormState {
 
  if (next.tie_auto) {
   const cover = parseFloat(next.tie_cover_m) || 0;
-  const hook = parseFloat(next.tie_hook_m) || 0;
+  const hook = parseFloat(next.tie_hook_m) || 0; // กำหนดให้เป็น "งอรวมทั้งปลอก" ต่อ 1 เส้น
   const spacing = parseFloat(next.tie_spacing_m) || 0;
+
+  // จำนวน: ใช้ความสูงสุทธิถ้าต้องการหัก cover บน-ล่าง
+  // const clearH = Math.max(h - 2 * cover, 0);
+  // const count = spacing > 0 ? Math.floor(clearH / spacing) + 1 : 0;
   const count = spacing > 0 ? Math.floor(h / spacing) + 1 : 0;
+
   let len = 0;
   if (next.shape === "round") {
-    const radius = parseFloat(next.diameter_m) || 0;
-    len = 2 * Math.PI * Math.max(radius - cover, 0) + hook;
-  } else {
-    const innerW = Math.max(w - cover * 2, 0);
-    const innerL = Math.max(l - cover * 2, 0);
-    len = (innerW + innerL) * 2 + hook;
-  }
+  const D = parseFloat(next.diameter_m) || 0;
+  const clearD = Math.max(D - 2 * cover, 0);
+  len = Math.PI * clearD + hook; // ใหม่ → ได้ ~0.6112
+} else {
+  const innerW = Math.max(w - 2 * cover, 0);
+  const innerL = Math.max(l - 2 * cover, 0);
+  len = 2 * (innerW + innerL) + hook;
+}
+
   if (count > 0) next.tie_bar_count = String(count);
   if (len > 0) next.tie_length_m = String(Number(len.toFixed(4)));
 }
@@ -788,221 +795,415 @@ const totalLabor = visibleReport
 
         <main className="mx-auto max-w-5xl px-4 py-6">
           {tab === "add" && (
-            <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
-              <Card className="h-fit">
-                <CardHeader>
-                  <CardTitle className="text-base">ชิ้นงาน</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-2">
-                  <Button size="sm" className="w-full" onClick={() => { setSelectedId(null); setForm(emptyForm()); }}>
-                    + เพิ่มเสาตอม่อ
-                  </Button>
-                  {elements.map((el) => (
-                    <button
-                      key={el.id}
-                      type="button"
-                      onClick={() => loadOne(el.id)}
-                      className={`w-full rounded-md border px-3 py-2 text-left text-sm ${selectedId === el.id ? "border-blue-300 bg-blue-50" : "bg-white"}`}
-                    >
-                      {el.name}
-                    </button>
-                  ))}
-                </CardContent>
-              </Card>
+  <div className="grid gap-4 lg:grid-cols-[250px_1fr_300px]">
+    {/* ===== ซ้าย: รายการชิ้นงาน ===== */}
+    <Card className="h-fit">
+      <CardHeader>
+        <CardTitle className="text-base">ชิ้นงาน</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <Button
+          size="sm"
+          className="w-full"
+          onClick={() => {
+            setSelectedId(null);
+            setForm(emptyForm());
+          }}
+        >
+          + เพิ่มเสาตอม่อ
+        </Button>
+        {elements.map((el) => (
+          <button
+            key={el.id}
+            type="button"
+            onClick={() => loadOne(el.id)}
+            className={`w-full rounded-md border px-3 py-2 text-left text-sm ${
+              selectedId === el.id ? "border-blue-300 bg-blue-50" : "bg-white"
+            }`}
+          >
+            {el.name}
+          </button>
+        ))}
+      </CardContent>
+    </Card>
 
-              <div className="space-y-4">
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-base">ขนาด</CardTitle>
-                    <CardDescription>คอนกรีต = กว้าง × ยาว × สูง × จำนวน</CardDescription>
-                  </CardHeader>
-                  <CardContent className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1 sm:col-span-2">
-                      <Label>ชื่อ *</Label>
-                      <Input value={form.name} onChange={(e) => patch({ name: e.target.value })} placeholder="C1" />
-                    </div>
-                    <div className="space-y-1 sm:col-span-2">
-  <Label>ชนิดเสา</Label>
-  <div className="flex gap-2">
-    <Button
-      type="button"
-      size="sm"
-      variant={form.shape === "rect" ? "default" : "outline"}
-      onClick={() => patch({ shape: "rect" }, true)}
-    >
-      เสาเหลี่ยม
-    </Button>
-    <Button
-      type="button"
-      size="sm"
-      variant={form.shape === "round" ? "default" : "outline"}
-      onClick={() => patch({ shape: "round" }, true)}
-    >
-      เสากลม
-    </Button>
-  </div>
-</div>
-                    {form.shape === "rect" && (
-  <>
-    <div className="space-y-1">
-      <Label>กว้าง (ม.)</Label>
-      <Input value={form.width_m} onChange={(e) => patch({ width_m: e.target.value }, true)} />
-    </div>
-    <div className="space-y-1">
-      <Label>ยาว (ม.)</Label>
-      <Input value={form.length_m} onChange={(e) => patch({ length_m: e.target.value }, true)} />
-    </div>
-  </>
-)}
+    {/* ===== กลาง: ฟอร์ม ===== */}
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">ขนาด</CardTitle>
+          <CardDescription>คอนกรีต = กว้าง × ยาว × สูง × จำนวน</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1 sm:col-span-2">
+            <Label>ชื่อ *</Label>
+            <Input
+              value={form.name}
+              onChange={(e) => patch({ name: e.target.value })}
+              placeholder="C1"
+            />
+          </div>
 
-{form.shape === "round" && (
-  <div className="space-y-1">
-    <Label>เส้นผ่านศูนย์กลาง (ม.)</Label>
-    <Input
-      value={form.diameter_m}
-      onChange={(e) => patch({ diameter_m: e.target.value }, true)}
-    />
-  </div>
-)}
-                    <div className="space-y-1">
-                      <Label>สูง (ม.)</Label>
-                      <Input value={form.height_m} onChange={(e) => patch({ height_m: e.target.value }, true)} />
-                    </div>
-                    <div className="space-y-1">
-                      <Label>จำนวน (ต้น)</Label>
-                      <Input value={form.quantity} onChange={(e) => patch({ quantity: e.target.value })} />
-                    </div>
-                  </CardContent>
-                </Card>
+          <div className="space-y-1 sm:col-span-2">
+            <Label>ชนิดเสา</Label>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={form.shape === "rect" ? "default" : "outline"}
+                onClick={() => patch({ shape: "rect" }, true)}
+              >
+                เสาเหลี่ยม
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={form.shape === "round" ? "default" : "outline"}
+                onClick={() => patch({ shape: "round" }, true)}
+              >
+                เสากลม
+              </Button>
+            </div>
+          </div>
 
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-base">วัสดุและค่าแรง</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    <MasterSelect items={materialOptions} value={form.concrete_item_id} onChange={(id) => patch({ concrete_item_id: id })} placeholder="-- คอนกรีต --" />
-                    <MasterSelect items={laborOptions} value={form.concrete_labor_item_id} onChange={(id) => patch({ concrete_labor_item_id: id })} placeholder="-- ค่าแรงคอนกรีต --" />
-                    <label className="flex items-center gap-2 text-sm">
-                      <input type="checkbox" checked={form.use_formwork} onChange={(e) => patch({ use_formwork: e.target.checked })} />
-                      ใช้ไม้แบบ
-                    </label>
-                    {form.use_formwork && (
-                      <>
-                        <MasterSelect items={materialOptions} value={form.formwork_item_id} onChange={(id) => patch({ formwork_item_id: id })} placeholder="-- ไม้แบบ --" />
-                        <MasterSelect items={laborOptions} value={form.formwork_labor_item_id} onChange={(id) => patch({ formwork_labor_item_id: id })} placeholder="-- ค่าแรงไม้แบบ --" />
-                      </>
-                    )}
-                    <label className="flex items-center gap-2 text-sm">
-                      <input type="checkbox" checked={form.use_nail} onChange={(e) => patch({ use_nail: e.target.checked })} />
-                      ตะปู 0.25 กก. ต่อ ตร.ม. ไม้แบบ
-                    </label>
-                    {form.use_nail && (
-                      <MasterSelect items={materialOptions} value={form.nail_item_id} onChange={(id) => patch({ nail_item_id: id })} placeholder="-- ตะปู --" />
-                    )}
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-base">เหล็ก</CardTitle>
-                    <CardDescription>  ยาวเหล็กยืน = สูง + งอฉาก + เผื่อต่อทาบ + ระยะฝัง</CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <MasterSelect items={laborOptions} value={form.rebar_labor_item_id} onChange={(id) => patch({ rebar_labor_item_id: id })} placeholder="-- ค่าแรงเหล็ก --" />
-                    <div className="space-y-2 rounded-md border p-3">
-                      <div className="flex items-center justify-between gap-2">
-  <p className="text-sm font-medium">เหล็กยืน</p>
-  <label className="flex items-center gap-1 text-xs text-slate-500">
-    <input
-      type="checkbox"
-      checked={form.main_auto}
-      onChange={(e) => patch({ main_auto: e.target.checked }, e.target.checked)}
-    />
-    คำนวณอัตโนมัติ
-  </label>
-</div>
-                      <MasterSelect items={materialOptions} value={form.main_item_id} onChange={(id) => patch({ main_item_id: id })} placeholder="-- ชนิดเหล็กยืน --" />
-                      <div className="grid grid-cols-2 gap-2">
-                        <Input
-  name="main_bar_count"
-  autoComplete="off"
-  placeholder="จำนวนเส้น/ต้น"
-  value={form.main_bar_count}
-  onChange={(e) => patch({ main_bar_count: e.target.value })}
-/>
-                        <Input placeholder="ยาว/เส้น (ม.)" value={form.main_length_m} onChange={(e) => patch({ main_length_m: e.target.value, main_auto: false })} />
-                        <Input
-  placeholder="งอฉาก ม."
-  value={form.main_bend_m}
-  onChange={(e) => patch({ main_bend_m: e.target.value }, true)}
-/>
-<Input
-  placeholder="เผื่อต่อทาบ ม."
-  value={form.main_lap_m}
-  onChange={(e) => patch({ main_lap_m: e.target.value }, true)}
-/>
-<Input
-  placeholder="ระยะฝัง ม."
-  value={form.main_embed_m}
-  onChange={(e) => patch({ main_embed_m: e.target.value }, true)}
-/>
-                   
-                      </div>
-                    </div>
-                    <div className="space-y-2 rounded-md border p-3">
-                      <div className="flex items-center justify-between gap-2">
-  <p className="text-sm font-medium">เหล็กปลอก</p>
-  <label className="flex items-center gap-1 text-xs text-slate-500">
-    <input
-      type="checkbox"
-      checked={form.tie_auto}
-      onChange={(e) => patch({ tie_auto: e.target.checked }, e.target.checked)}
-    />
-    คำนวณอัตโนมัติ
-  </label>
-</div>
-                      <MasterSelect items={materialOptions} value={form.tie_item_id} onChange={(id) => patch({ tie_item_id: id })} placeholder="-- ชนิดเหล็กปลอก --" />
-                      <div className="grid grid-cols-2 gap-2">
-                        <Input placeholder="ระยะ @ ม." value={form.tie_spacing_m} onChange={(e) => patch({ tie_spacing_m: e.target.value, tie_auto: true }, true)} />
-                        <Input
-  name="tie_bar_count"
-  autoComplete="off"
-  placeholder="จำนวนปลอก/ต้น"
-  value={form.tie_bar_count}
-  onChange={(e) => patch({ tie_bar_count: e.target.value, tie_auto: false })}
-/>
-<Input
-  name="tie_layers"
-  autoComplete="off"
-  placeholder="จำนวนชั้น"
-  value={form.tie_layers}
-  onChange={(e) => patch({ tie_layers: e.target.value })}
-/>
-                        <Input placeholder="ยาว/เส้น (ม.)" value={form.tie_length_m} onChange={(e) => patch({ tie_length_m: e.target.value, tie_auto: false })} />
-                        <Input placeholder="cover ม." value={form.tie_cover_m} onChange={(e) => patch({ tie_cover_m: e.target.value }, true)} />
-                        <Input placeholder="งอหัวรวม ม." value={form.tie_hook_m} onChange={(e) => patch({ tie_hook_m: e.target.value }, true)} />
-                      </div>
-                    </div>
-                    <label className="flex items-center gap-2 text-sm">
-                      <input type="checkbox" checked={form.use_wire} onChange={(e) => patch({ use_wire: e.target.checked })} />
-                      ลวดผูกเหล็ก 0.03 กก. ต่อ 1 กก. เหล็ก
-                    </label>
-                    {form.use_wire && (
-                      <MasterSelect items={materialOptions} value={form.wire_item_id} onChange={(id) => patch({ wire_item_id: id })} placeholder="-- ลวด --" />
-                    )}
-                    <Input placeholder="หมายเหตุ" value={form.note} onChange={(e) => patch({ note: e.target.value })} />
-                  </CardContent>
-                </Card>
-
-                <div className="flex gap-2">
-                  <Button onClick={handleSave} disabled={saving}>{saving ? "กำลังบันทึก..." : "บันทึก"}</Button>
-                  {selectedId && (
-                    <Button variant="outline" className="text-red-600" onClick={handleDelete}>ลบชิ้นงาน</Button>
-                  )}
-                </div>
+          {form.shape === "rect" && (
+            <>
+              <div className="space-y-1">
+                <Label>กว้าง (ม.)</Label>
+                <Input
+                  value={form.width_m}
+                  onChange={(e) => patch({ width_m: e.target.value }, true)}
+                />
               </div>
+              <div className="space-y-1">
+                <Label>ยาว (ม.)</Label>
+                <Input
+                  value={form.length_m}
+                  onChange={(e) => patch({ length_m: e.target.value }, true)}
+                />
+              </div>
+            </>
+          )}
+
+          {form.shape === "round" && (
+            <div className="space-y-1">
+              <Label>เส้นผ่านศูนย์กลาง (ม.)</Label>
+              <Input
+                value={form.diameter_m}
+                onChange={(e) => patch({ diameter_m: e.target.value }, true)}
+              />
             </div>
           )}
+
+          <div className="space-y-1">
+            <Label>สูง (ม.)</Label>
+            <Input
+              value={form.height_m}
+              onChange={(e) => patch({ height_m: e.target.value }, true)}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label>จำนวน (ต้น)</Label>
+            <Input
+              value={form.quantity}
+              onChange={(e) => patch({ quantity: e.target.value })}
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">วัสดุและค่าแรง</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <MasterSelect
+            items={materialOptions}
+            value={form.concrete_item_id}
+            onChange={(id) => patch({ concrete_item_id: id })}
+            placeholder="-- คอนกรีต --"
+          />
+          <MasterSelect
+            items={laborOptions}
+            value={form.concrete_labor_item_id}
+            onChange={(id) => patch({ concrete_labor_item_id: id })}
+            placeholder="-- ค่าแรงคอนกรีต --"
+          />
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={form.use_formwork}
+              onChange={(e) => patch({ use_formwork: e.target.checked })}
+            />
+            ใช้ไม้แบบ
+          </label>
+          {form.use_formwork && (
+            <>
+              <MasterSelect
+                items={materialOptions}
+                value={form.formwork_item_id}
+                onChange={(id) => patch({ formwork_item_id: id })}
+                placeholder="-- ไม้แบบ --"
+              />
+              <MasterSelect
+                items={laborOptions}
+                value={form.formwork_labor_item_id}
+                onChange={(id) => patch({ formwork_labor_item_id: id })}
+                placeholder="-- ค่าแรงไม้แบบ --"
+              />
+            </>
+          )}
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={form.use_nail}
+              onChange={(e) => patch({ use_nail: e.target.checked })}
+            />
+            ตะปู 0.25 กก. ต่อ ตร.ม. ไม้แบบ
+          </label>
+          {form.use_nail && (
+            <MasterSelect
+              items={materialOptions}
+              value={form.nail_item_id}
+              onChange={(id) => patch({ nail_item_id: id })}
+              placeholder="-- ตะปู --"
+            />
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">เหล็ก</CardTitle>
+          <CardDescription>
+            ยาวเหล็กยืน = สูง + งอฉาก + เผื่อต่อทาบ + ระยะฝัง
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <MasterSelect
+            items={laborOptions}
+            value={form.rebar_labor_item_id}
+            onChange={(id) => patch({ rebar_labor_item_id: id })}
+            placeholder="-- ค่าแรงเหล็ก --"
+          />
+
+          <div className="space-y-2 rounded-md border p-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm font-medium">เหล็กยืน</p>
+              <label className="flex items-center gap-1 text-xs text-slate-500">
+                <input
+                  type="checkbox"
+                  checked={form.main_auto}
+                  onChange={(e) =>
+                    patch({ main_auto: e.target.checked }, e.target.checked)
+                  }
+                />
+                คำนวณอัตโนมัติ
+              </label>
+            </div>
+            <MasterSelect
+              items={materialOptions}
+              value={form.main_item_id}
+              onChange={(id) => patch({ main_item_id: id })}
+              placeholder="-- ชนิดเหล็กยืน --"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <Input
+                name="main_bar_count"
+                autoComplete="off"
+                placeholder="จำนวนเส้น/ต้น"
+                value={form.main_bar_count}
+                onChange={(e) => patch({ main_bar_count: e.target.value })}
+              />
+              <Input
+                placeholder="ยาว/เส้น (ม.)"
+                value={form.main_length_m}
+                onChange={(e) =>
+                  patch({ main_length_m: e.target.value, main_auto: false })
+                }
+              />
+              <Input
+                placeholder="งอฉาก ม."
+                value={form.main_bend_m}
+                onChange={(e) => patch({ main_bend_m: e.target.value }, true)}
+              />
+              <Input
+                placeholder="เผื่อต่อทาบ ม."
+                value={form.main_lap_m}
+                onChange={(e) => patch({ main_lap_m: e.target.value }, true)}
+              />
+              <Input
+                placeholder="ระยะฝัง ม."
+                value={form.main_embed_m}
+                onChange={(e) => patch({ main_embed_m: e.target.value }, true)}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2 rounded-md border p-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm font-medium">เหล็กปลอก</p>
+              <label className="flex items-center gap-1 text-xs text-slate-500">
+                <input
+                  type="checkbox"
+                  checked={form.tie_auto}
+                  onChange={(e) =>
+                    patch({ tie_auto: e.target.checked }, e.target.checked)
+                  }
+                />
+                คำนวณอัตโนมัติ
+              </label>
+            </div>
+            <MasterSelect
+              items={materialOptions}
+              value={form.tie_item_id}
+              onChange={(id) => patch({ tie_item_id: id })}
+              placeholder="-- ชนิดเหล็กปลอก --"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <Input
+                placeholder="ระยะ @ ม."
+                value={form.tie_spacing_m}
+                onChange={(e) =>
+                  patch(
+                    { tie_spacing_m: e.target.value, tie_auto: true },
+                    true
+                  )
+                }
+              />
+              <Input
+                name="tie_bar_count"
+                autoComplete="off"
+                placeholder="จำนวนปลอก/ต้น"
+                value={form.tie_bar_count}
+                onChange={(e) =>
+                  patch({
+                    tie_bar_count: e.target.value,
+                    tie_auto: false,
+                  })
+                }
+              />
+              <Input
+                name="tie_layers"
+                autoComplete="off"
+                placeholder="จำนวนชั้น"
+                value={form.tie_layers}
+                onChange={(e) => patch({ tie_layers: e.target.value })}
+              />
+              <Input
+                placeholder="ยาว/เส้น (ม.)"
+                value={form.tie_length_m}
+                onChange={(e) =>
+                  patch({ tie_length_m: e.target.value, tie_auto: false })
+                }
+              />
+              <Input
+                placeholder="cover ม."
+                value={form.tie_cover_m}
+                onChange={(e) => patch({ tie_cover_m: e.target.value }, true)}
+              />
+              <Input
+                placeholder="งอหัวรวม ม."
+                value={form.tie_hook_m}
+                onChange={(e) => patch({ tie_hook_m: e.target.value }, true)}
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={form.use_wire}
+              onChange={(e) => patch({ use_wire: e.target.checked })}
+            />
+            ลวดผูกเหล็ก 0.03 กก. ต่อ 1 กก. เหล็ก
+          </label>
+          {form.use_wire && (
+            <MasterSelect
+              items={materialOptions}
+              value={form.wire_item_id}
+              onChange={(id) => patch({ wire_item_id: id })}
+              placeholder="-- ลวด --"
+            />
+          )}
+          <Input
+            placeholder="หมายเหตุ"
+            value={form.note}
+            onChange={(e) => patch({ note: e.target.value })}
+          />
+        </CardContent>
+      </Card>
+
+      <div className="flex gap-2">
+        <Button onClick={handleSave} disabled={saving}>
+          {saving ? "กำลังบันทึก..." : "บันทึก"}
+        </Button>
+        {selectedId && (
+          <Button
+            variant="outline"
+            className="text-red-600"
+            onClick={handleDelete}
+          >
+            ลบชิ้นงาน
+          </Button>
+        )}
+      </div>
+    </div>
+
+    {/* ===== ขวา: คู่มือ SVG ===== */}
+    <div className="h-fit lg:sticky lg:top-20">
+      <div>
+        <p className="mb-1 px-1 text-xs font-medium text-slate-500">
+          คู่มือรูปตัด
+        </p>
+        <svg
+          width="150%"
+          viewBox="0 0 420 580"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <rect width="420" height="580" fill="#0000002a" />
+          <rect x="70" y="448" width="250" height="55" fill="#E8E6F6" stroke="#171717" strokeWidth="1.5" />
+          <rect x="155" y="200" width="52" height="248" fill="#F0F0F0" stroke="#171717" strokeWidth="1.5" />
+          <rect x="155" y="105" width="52" height="95" fill="#F0F0F0" stroke="#171717" strokeWidth="1.5" />
+          <rect x="155" y="85" width="165" height="20" fill="#E8E6F6" stroke="#171717" strokeWidth="1.5" />
+
+          <line x1="163" y1="20" x2="163" y2="200" stroke="#002AFB" strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="199" y1="20" x2="199" y2="200" stroke="#002AFB" strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="163" y1="200" x2="163" y2="448" stroke="#FB0000" strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="199" y1="200" x2="199" y2="448" stroke="#FB0000" strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="163" y1="448" x2="163" y2="480" stroke="#FB8600" strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="199" y1="448" x2="199" y2="480" stroke="#FB8600" strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="163" y1="480" x2="100" y2="480" stroke="#35C500" strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="199" y1="480" x2="262" y2="480" stroke="#35C500" strokeWidth="3.5" strokeLinecap="round" />
+
+          <line x1="158" y1="230" x2="204" y2="230" stroke="#963B20" strokeWidth="3" strokeLinecap="round" />
+          <line x1="158" y1="275" x2="204" y2="275" stroke="#963B20" strokeWidth="3" strokeLinecap="round" />
+          <line x1="158" y1="320" x2="204" y2="320" stroke="#963B20" strokeWidth="3" strokeLinecap="round" />
+          <line x1="158" y1="365" x2="204" y2="365" stroke="#963B20" strokeWidth="3" strokeLinecap="round" />
+          <line x1="158" y1="410" x2="204" y2="410" stroke="#963B20" strokeWidth="3" strokeLinecap="round" />
+          <line x1="158" y1="455" x2="204" y2="455" stroke="#963B20" strokeWidth="3" strokeLinecap="round" />
+
+          <text x="210" y="30" textAnchor="middle" fill="#334155" fontSize="14" fontWeight="600">
+            SECTION — เสาตอม่อ
+          </text>
+
+          <rect x="24" y="520" width="372" height="48" rx="8" fill="white" stroke="#E2E8F0" />
+          <rect x="36" y="538" width="14" height="4" rx="1" fill="#002AFB" />
+          <text x="54" y="542" fill="#475569" fontSize="11">เผื่อต่อทาบ ม.</text>
+          <rect x="120" y="538" width="14" height="4" rx="1" fill="#FB0000" />
+          <text x="138" y="542" fill="#475569" fontSize="11">เหล็กยืนตอม่อ</text>
+          <rect x="220" y="538" width="14" height="4" rx="1" fill="#FB8600" />
+          <text x="238" y="542" fill="#475569" fontSize="11">ระยะฝัง</text>
+          <rect x="300" y="538" width="14" height="4" rx="1" fill="#35C500" />
+          <text x="318" y="542" fill="#475569" fontSize="11">งอฉาก</text>
+          <rect x="36" y="556" width="14" height="4" rx="1" fill="#963B20" />
+          <text x="54" y="560" fill="#475569" fontSize="11">เหล็กปลอก</text>
+        </svg>
+      </div>
+    </div>
+  </div>
+)}
 
           {tab === "check" && (
   <div className="space-y-4">

@@ -1,6 +1,14 @@
 "use client";
-
-import { useEffect, useState } from "react";
+/* =========================================================
+   IMPORTS
+   - React hooks
+   - Supabase / Router
+   - UI components
+   - FootingPreview (วาดภาพ)
+   - ฟังก์ชันรูปดัดเหล็ก
+   ========================================================= */
+import { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -8,7 +16,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import AppSidebar from "@/components/AppSidebar";
-import { FootingPreview } from "@/components/FootingPreview";
+import { FootingPreview, FOOTING_PRESETS, type FootingPreset } from "@/components/FootingPreview";
 import {
   FOOTING_BAR_SHAPES,
   calcBarLength,
@@ -18,10 +26,13 @@ import {
 } from "@/lib/bar-shapes";
 
 
-
+/* ข้อมูลโปรเจกต์ที่โหลดมาแสดงชื่อ */
 type Project = { id: string; name: string };
+
+/* แท็บหลักของหน้า */
 type TabKey = "add" | "check" | "report";
 
+/* รายการจากตาราง master_items */
 type MasterItem = {
   id: string;
   code: string;
@@ -37,32 +48,48 @@ type MasterItem = {
   default_waste?: number | null;
 };
 
+/* ชิ้นงานฐานรากในโปรเจกต์ (รายการซ้ายมือ) */
 type ElementRow = {
   id: string;
   name: string;
   sort_order: number;
 };
 
+/* ชนิดโครงสร้างฐานรากระดับฟอร์ม */
 type FootingType = "pad" | "pile" | "septic";
-type PositionCode = "A" | "B" | "C" | "D";
 
+/* รหัสตำแหน่งเหล็ก
+   A = เหล็กบน
+   B = เหล็กล่าง
+   C = ตะแกรงชั้นล่าง
+   D = ตะแกรงชั้นบน
+   E = เหล็กรัด
+*/
+type PositionCode = "A" | "B" | "C" | "D" | "E";
+
+/* รูปดัดเหล็กแบบย่อ (รองรับค่าจากของเก่าด้วย) */
 type BarShape = "U" | "U_INV" | "L" | "RECT" | "";
+
+/* แนวจัดวางเหล็ก */
 type Orientation = "width" | "length" | "";
 
+/* 1 แถวเหล็กในฟอร์ม */
 type RebarRow = {
   position_code: PositionCode;
-  label: string;
+  label: string; // ใช้ในหน้าเว็บอย่างเดียว ไม่บันทึกลง DB
   item_id: string;
   spacing_m: string;
   bar_count: string;
   length_per_bar_m: string;
-  bar_shape: BarShape;
-  orientation: Orientation;
+  bar_shape: string;
+  orientation: string;
   covering_m: string;
   hook_total_m: string;
-  auto_calc: boolean;
+  is_auto_count: boolean;
+  is_auto_length: boolean;
 };
 
+/* 1 แถวผลคำนวณ (Check / Report) */
 type ResultRow = {
   id?: string;
   item_id: string | null;
@@ -79,19 +106,32 @@ type ResultRow = {
   sort_order: number;
 };
 
+/* ตัวเลือกชนิดฐานราก */
 const FOOTING_TYPES: { value: FootingType; label: string }[] = [
   { value: "pad", label: "ฐานแผ่" },
   { value: "pile", label: "ฐานเสาเข็ม" },
   { value: "septic", label: "ฐานบ่อเกรอะ" },
 ];
 
+
+/* รายการตำแหน่งเหล็ก ใช้สร้างแถวในฟอร์ม */
+const REBAR_LABELS: Record<PositionCode, string> = {
+  A: "A — เหล็กบน",
+  B: "B — เหล็กล่าง",
+  C: "C — ตะแกรงชั้นล่าง",
+  D: "D — ตะแกรงชั้นบน",
+  E: "E — เหล็กรัด",
+};
+
 const REBAR_POSITIONS: { code: PositionCode; label: string }[] = [
-  { code: "A", label: "A — เหล็กบน" },
-  { code: "B", label: "B — เหล็กล่าง" },
-  { code: "C", label: "C — เหล็กรัดรอบ" },
-  { code: "D", label: "D — ตะแกรง" },
+  { code: "A", label: REBAR_LABELS.A },
+  { code: "B", label: REBAR_LABELS.B },
+  { code: "C", label: REBAR_LABELS.C },
+  { code: "D", label: REBAR_LABELS.D },
+  { code: "E", label: REBAR_LABELS.E },
 ];
 
+/* สร้างแถวเหล็กเปล่าครบ A–E */
 const emptyRebar = (): RebarRow[] =>
   REBAR_POSITIONS.map((p) => ({
     position_code: p.code,
@@ -104,8 +144,61 @@ const emptyRebar = (): RebarRow[] =>
     orientation: "",
     covering_m: "0.05",
     hook_total_m: "0.14",
-    auto_calc: true,
+    is_auto_count: true,
+    is_auto_length: true,
   }));
+
+/* เติมแถวที่ขาด กรณีโหลดข้อมูลเก่า */
+function ensureRebarRows(rows: RebarRow[]): RebarRow[] {
+  const map = new Map(rows.map((r) => [r.position_code, r]));
+  return REBAR_POSITIONS.map((p) => {
+    const existing = map.get(p.code);
+    if (existing) {
+      return {
+        ...existing,
+        label: REBAR_LABELS[p.code],
+        is_auto_count: existing.is_auto_count ?? true,
+        is_auto_length: existing.is_auto_length ?? true,
+      };
+    }
+    return {
+      position_code: p.code,
+      label: REBAR_LABELS[p.code],
+      item_id: "",
+      spacing_m: "",
+      bar_count: "",
+      length_per_bar_m: "",
+      bar_shape: "",
+      orientation: "",
+      covering_m: "0.05",
+      hook_total_m: "0.14",
+      is_auto_count: true,
+      is_auto_length: true,
+    };
+  });
+}
+
+function mapDbRebarToForm(rows: any[]): RebarRow[] {
+  const mapped: RebarRow[] = (rows || []).map((r) => {
+    const code = String(r.position_code || "") as PositionCode;
+    return {
+      position_code: code,
+      label: REBAR_LABELS[code] || code,
+      item_id: r.item_id || "",
+      spacing_m: r.spacing_m != null ? String(r.spacing_m) : "",
+      bar_count: r.bar_count != null ? String(r.bar_count) : "",
+      length_per_bar_m: r.length_per_bar_m != null ? String(r.length_per_bar_m) : "",
+      bar_shape: r.bar_shape || "",
+      orientation: r.orientation || "",
+      covering_m: r.covering_m != null ? String(r.covering_m) : "0.05",
+      hook_total_m: r.hook_total_m != null ? String(r.hook_total_m) : "0.14",
+      is_auto_count: r.is_auto_count ?? true,
+      is_auto_length: r.is_auto_length ?? true,
+    };
+  });
+
+  return ensureRebarRows(mapped);
+}
 
 type FormState = {
   name: string;
@@ -159,6 +252,7 @@ type FormState = {
   rebar: RebarRow[];
 };
 
+/* ค่าเริ่มต้นฟอร์มว่าง */
 const emptyForm = (): FormState => ({
   name: "",
   footing_type: "pad",
@@ -166,46 +260,62 @@ const emptyForm = (): FormState => ({
   length_m: "",
   height_m: "",
   quantity: "1",
+
   use_lean: false,
   lean_item_id: "",
   lean_thickness_m: "0.05",
   concrete_item_id: "",
+
   use_pile: false,
   pile_item_id: "",
   pile_per_footing: "1",
+
   use_sand: false,
   sand_item_id: "",
   sand_thickness_m: "0.10",
+
   use_formwork: true,
   formwork_item_id: "",
+
   use_backfill: false,
   backfill_item_id: "",
+
   covering_m: "0.025",
   hook_m: "0.24",
   note: "",
-    use_excavate: false,
+
+  use_excavate: false,
   excavate_item_id: "",
   excavate_width_m: "",
   excavate_length_m: "",
   excavate_height_m: "",
+
   use_nail: false,
   nail_item_id: "",
   use_wire: false,
   wire_item_id: "",
+
   use_prop: false,
   prop_item_id: "",
   prop_per_footing: "",
   use_kera: false,
   kera_item_id: "",
   kera_per_footing: "",
+
   formwork_labor_item_id: "",
-    concrete_labor_item_id: "",
+  concrete_labor_item_id: "",
   lean_labor_item_id: "",
   pile_labor_item_id: "",
   rebar_labor_item_id: "",
+
   rebar: emptyRebar(),
 });
 
+/* Dropdown ค้นหาได้ สำหรับเลือก Master Item
+   - ใช้ Portal ไม่ถูกตัดใน Card
+   - เลื่อนรายการใน panel ไม่ปิด
+   - เลื่อนหน้าเว็บ / ย่อหน้าจอ → อัปเดตตำแหน่ง ไม่ปิดทันที
+*/
 function MasterSelect({
   items,
   value,
@@ -221,6 +331,9 @@ function MasterSelect({
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
+  const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   const selected = items.find((i) => i.id === value);
   const filtered = items.filter((i) => {
@@ -228,14 +341,72 @@ function MasterSelect({
     return i.label.toLowerCase().includes(q.trim().toLowerCase());
   });
 
+  function updatePosition() {
+    const el = btnRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setPos({
+      top: r.bottom + 4,
+      left: r.left,
+      width: r.width,
+    });
+  }
+
+  function openPanel() {
+    updatePosition();
+    setQ("");
+    setOpen(true);
+  }
+
+  function closePanel() {
+    setOpen(false);
+    setQ("");
+  }
+
+  useEffect(() => {
+    if (!open) return;
+
+    function onDoc(e: MouseEvent) {
+      const t = e.target as Node;
+      if (btnRef.current?.contains(t)) return;
+      if (panelRef.current?.contains(t)) return;
+      closePanel();
+    }
+
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") closePanel();
+    }
+
+    // เลื่อนหน้า / ย่อจอ → ขยับตำแหน่ง panel ตามปุ่ม (ไม่ปิด)
+    function onReposition(e: Event) {
+      // ถ้าเลื่อนอยู่ในรายการ dropdown เอง → ไม่ต้องทำอะไร
+      const t = e.target as Node | null;
+      if (t && panelRef.current?.contains(t)) return;
+      updatePosition();
+    }
+
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onReposition, true);
+    window.addEventListener("resize", onReposition);
+
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onReposition, true);
+      window.removeEventListener("resize", onReposition);
+    };
+  }, [open]);
+
   return (
     <div className="relative">
       <button
+        ref={btnRef}
         type="button"
         className="w-full border rounded-md h-9 px-3 text-sm text-left bg-white flex items-center justify-between gap-2"
         onClick={() => {
-          setOpen((o) => !o);
-          setQ("");
+          if (open) closePanel();
+          else openPanel();
         }}
       >
         <span className={selected ? "text-slate-800 truncate" : "text-slate-400 truncate"}>
@@ -244,78 +415,108 @@ function MasterSelect({
         <span className="text-slate-400 text-xs shrink-0">{open ? "▲" : "▼"}</span>
       </button>
 
-      {open && (
-        <div className="absolute z-20 mt-1 w-full rounded-md border bg-white shadow-lg">
-          <div className="p-2 border-b">
-            <input
-              autoFocus
-              className="w-full border rounded-md h-8 px-2 text-sm"
-              placeholder="พิมพ์ค้นหา..."
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              onClick={(e) => e.stopPropagation()}
-            />
-          </div>
-          <div className="max-h-48 overflow-y-auto">
-            {allowEmpty && (
-              <button
-                type="button"
-                className="w-full text-left px-3 py-2 text-sm text-slate-500 hover:bg-slate-50"
-                onClick={() => {
-                  onChange("");
-                  setOpen(false);
-                  setQ("");
-                }}
-              >
-                {placeholder}
-              </button>
-            )}
-            {filtered.map((i) => (
-              <button
-                key={i.id}
-                type="button"
-                className={`w-full text-left px-3 py-2 text-sm hover:bg-blue-50 ${
-                  i.id === value ? "bg-blue-50 text-blue-800" : ""
-                }`}
-                onClick={() => {
-                  onChange(i.id);
-                  setOpen(false);
-                  setQ("");
-                }}
-              >
-                {i.label}
-              </button>
-            ))}
-            {filtered.length === 0 && (
-              <p className="px-3 py-2 text-xs text-slate-400">ไม่พบรายการ</p>
-            )}
-          </div>
-        </div>
-      )}
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={panelRef}
+            className="fixed z-[9999] rounded-md border bg-white shadow-lg"
+            style={{
+              top: pos.top,
+              left: pos.left,
+              width: pos.width,
+            }}
+          >
+            <div className="p-2 border-b">
+              <input
+                autoFocus
+                className="w-full border rounded-md h-8 px-2 text-sm"
+                placeholder="พิมพ์ค้นหา..."
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+              />
+            </div>
+            <div className="max-h-48 overflow-y-auto">
+              {allowEmpty && (
+                <button
+                  type="button"
+                  className="w-full text-left px-3 py-2 text-sm text-slate-500 hover:bg-slate-50"
+                  onClick={() => {
+                    onChange("");
+                    closePanel();
+                  }}
+                >
+                  {placeholder}
+                </button>
+              )}
+              {filtered.map((i) => (
+                <button
+                  key={i.id}
+                  type="button"
+                  className={`w-full text-left px-3 py-2 text-sm hover:bg-blue-50 ${
+                    i.id === value ? "bg-blue-50 text-blue-800" : ""
+                  }`}
+                  onClick={() => {
+                    onChange(i.id);
+                    closePanel();
+                  }}
+                >
+                  {i.label}
+                </button>
+              ))}
+              {filtered.length === 0 && (
+                <p className="px-3 py-2 text-xs text-slate-400">ไม่พบรายการ</p>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
 
 export default function FootingClient({ projectId }: { projectId: string }) {
   const router = useRouter();
+
+  /* ---------- state หลัก ---------- */
   const [project, setProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<TabKey>("add");
+
   const [items, setItems] = useState<MasterItem[]>([]);
   const [elements, setElements] = useState<ElementRow[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
   const [saving, setSaving] = useState(false);
-  const [checkElementId, setCheckElementId] = useState<string>("");
+
+  /* Check */
+  const [checkElementId, setCheckElementId] = useState("");
   const [results, setResults] = useState<ResultRow[]>([]);
   const [refreshing, setRefreshing] = useState(false);
-  const [reportRows, setReportRows] = useState<ResultRow[]>([]);
-  const [reportWaste, setReportWaste] = useState(true); // true = เผื่อ
-  const [reportAsBar, setReportAsBar] = useState(false); // แสดงเส้น
-  const [loadingReport, setLoadingReport] = useState(false);
-  const [hoverRebar, setHoverRebar] = useState<string | null>(null);
 
-    
+  /* Report */
+  const [reportRows, setReportRows] = useState<ResultRow[]>([]);
+  const [reportWaste, setReportWaste] = useState(true);
+  const [reportAsBar, setReportAsBar] = useState(false);
+  const [loadingReport, setLoadingReport] = useState(false);
+
+  /* Preview */
+  const [hoverRebar, setHoverRebar] = useState<string | null>(null);
+  const [footingType, setFootingType] = useState<"pile" | "normal">("pile");
+  const [preset, setPreset] = useState<FootingPreset>("pile-u2");
+
+  const handleFootingTypeChange = (value: "pile" | "normal") => {
+  setFootingType(value);
+  const nextPreset = value === "pile" ? "pile-u2" : "normal-u";
+  setPreset(nextPreset);
+  setForm((prev) => ({
+    ...prev,
+    footing_type: value === "pile" ? "pile" : "pad",
+  }));
+};
+
+ 
 
    useEffect(() => {
     const init = async () => {
@@ -426,6 +627,24 @@ export default function FootingClient({ projectId }: { projectId: string }) {
     });
   };
 
+/* =========================================================
+     6) handleRefresh = สูตรคำนวณทั้งหมด
+     เรียกตอนกด Refresh ในแท็บ Check
+     =========================================================
+     สูตรหลัก:
+     - คอนกรีต     = w * l * h * n
+     - Lean        = w * l * leanTh * n
+     - เสาเข็ม     = pile_per_footing * n
+     - ทราย        = w * l * sandTh * n
+     - ดินขุด      = ew * el * eh * n
+     - ถมกลับ      = max(exc - conc - lean - sand, 0)
+     - ไม้แบบ      = h * (w + l*2) * n   (ควรตรวจอีกครั้งว่าต้องการ 2*(w+l)*h หรือไม่)
+     - ตะปู        = formArea * 0.25
+     - เหล็ก       = bar_count * length_per_bar_m * n
+     - เหล็ก(กก.)  = เมตรรวม * unit_weight
+     - ลวด         = steelKg * 0.03
+  */
+
     const handleRefresh = async () => {
     if (!checkElementId) {
       alert("เลือกชิ้นงานก่อน");
@@ -527,7 +746,7 @@ export default function FootingClient({ projectId }: { projectId: string }) {
 
     let formArea = 0;
     if (input.use_formwork) {
-      formArea = h * (w + l * 2) * n;
+      formArea = h * ((w + l) * 2) * n;
       pushResult(list, getItem(input.formwork_item_id), formArea, "formwork", sort++);
       if (input.formwork_labor_item_id) {
         pushResult(
@@ -612,31 +831,34 @@ export default function FootingClient({ projectId }: { projectId: string }) {
   .eq("element_id", checkElementId);
 
     if (list.length > 0) {
-      const payload = list.map((r) => ({
-        element_id: checkElementId,
-        project_id: projectId,
-        item_id: r.item_id,
-        item_code: r.item_code,
-        item_name: r.item_name,
-        item_type: r.item_type,
-        unit: r.unit,
-        quantity_raw: r.quantity_raw,
-        quantity_with_waste: r.quantity_with_waste,
-        unit_price: r.unit_price,
-        amount_raw: r.amount_raw,
-        amount_with_waste: r.amount_with_waste,
-        source: r.source,
-        sort_order: r.sort_order,
-        calculated_at: new Date().toISOString(),
-      }));
+  const payload = list.map((r) => ({
+    element_id: checkElementId,
+    project_id: projectId,
+    item_id: r.item_id,
+    item_code: r.item_code,
+    item_name: r.item_name,
+    item_type: r.item_type,
+    unit: r.unit,
+    quantity_raw: r.quantity_raw,
+    quantity_with_waste: r.quantity_with_waste,
+    unit_price: r.unit_price,
+    amount_raw: r.amount_raw,
+    amount_with_waste: r.amount_with_waste,
+    source: r.source,
+    sort_order: r.sort_order,
+    calculated_at: new Date().toISOString(),
+  }));
 
-      const { error } = await supabase.from("project_footing_results").insert(payload);
-      if (error) {
-        alert("บันทึกผลไม่สำเร็จ: " + error.message);
-        setRefreshing(false);
-        return;
-      }
-    }
+     const { error } = await supabase
+    .from("project_footing_results")
+    .insert(payload);
+
+  if (error) {
+    alert("บันทึกผลไม่สำเร็จ: " + error.message);
+    setRefreshing(false);
+    return;
+  }
+}
 
         await supabase.from("project_boq_entries").delete().eq("element_id", checkElementId);
 
@@ -766,16 +988,17 @@ export default function FootingClient({ projectId }: { projectId: string }) {
       .maybeSingle();
 
     const { data: rebarRows } = await supabase
-      .from("project_footing_rebar")
-      .select("*")
-      .eq("element_id", elementId);
+  .from("project_footing_rebar")
+  .select("*")
+  .eq("element_id", elementId)
+  .order("sort_order");
 
     const el = elements.find((e) => e.id === elementId);
     const next = emptyForm();
     next.name = el?.name || "";
 
     if (input) {
-      next.footing_type = input.footing_type;
+      next.footing_type = input.footing_type || next.footing_type;
       next.width_m = String(input.width_m ?? "");
       next.length_m = String(input.length_m ?? "");
       next.height_m = String(input.height_m ?? "");
@@ -824,6 +1047,21 @@ export default function FootingClient({ projectId }: { projectId: string }) {
       next.rebar_labor_item_id = input.rebar_labor_item_id || "";     
     }
 
+const savedType = String(input.footing_type || "");
+if (savedType === "pile") {
+  setFootingType("pile");
+} else {
+  // pad / septic / อื่น ๆ → โหมดฐานแผ่บน UI
+  setFootingType("normal");
+}
+
+const savedPreset = input.rebar_preset as FootingPreset | null;
+if (savedPreset) {
+  setPreset(savedPreset);
+} else {
+  // ข้อมูลเก่าที่ยังไม่มี rebar_preset
+  setPreset(savedType === "pile" ? "pile-u2" : "normal-u");
+}
         next.rebar = emptyRebar().map((row) => {
       const found = (rebarRows || []).find((r) => r.position_code === row.position_code);
       if (!found) return row;
@@ -840,7 +1078,7 @@ export default function FootingClient({ projectId }: { projectId: string }) {
           found.covering_m != null ? String(found.covering_m) : "0.05",
         hook_total_m:
           found.hook_total_m != null ? String(found.hook_total_m) : "0.14",
-        auto_calc: true,
+        is_auto_count: true,
       };
     });
 
@@ -849,159 +1087,207 @@ export default function FootingClient({ projectId }: { projectId: string }) {
   };
 
   const handleNew = () => {
-    setSelectedId(null);
-    setForm(emptyForm());
-  };
+  setSelectedId(null);
+  setForm(emptyForm());
+  setFootingType("pile");
+  setPreset("pile-u2");
+};
 
-  const handleSave = async () => {
-    if (!form.name.trim()) {
-      alert("กรุณาใส่ชื่อฐานราก");
-      return;
-    }
+  /* =========================================================
+   handleSave
+   บันทึก 2 กลุ่มหลัก:
+   1) project_structure_elements  = ชื่อชิ้นงาน
+   2) project_footing_inputs     = ข้อมูลขนาด/วัสดุ/ติ๊กใช้
+   3) project_footing_rebar      = เหล็ก A–E ทีละแถว
+   ========================================================= */
+const handleSave = async () => {
+  if (!form.name.trim()) {
+    alert("กรุณาใส่ชื่อฐานราก");
+    return;
+  }
 
-    setSaving(true);
-    const supabase = createClient();
+  setSaving(true);
+  const supabase = createClient();
 
+  try {
+    /* -------------------------------------------
+       A) บันทึก/อัปเดต ชิ้นงาน (element)
+       ตาราง: project_structure_elements
+       ฟิลด์สำคัญ: id, project_id, category, name, sort_order
+       ------------------------------------------- */
     let elementId = selectedId;
 
     if (!elementId) {
-      const { data: el, error } = await supabase
+      // สร้างใหม่
+      const { data: created, error: elErr } = await supabase
         .from("project_structure_elements")
         .insert({
           project_id: projectId,
           category: "footing",
           name: form.name.trim(),
-          sort_order: elements.length,
+          sort_order: elements.length + 1,
         })
         .select("id")
         .single();
 
-      if (error || !el) {
-        alert("สร้างชิ้นงานไม่สำเร็จ: " + (error?.message || ""));
+      if (elErr || !created) {
+        alert("สร้างชิ้นงานไม่สำเร็จ: " + (elErr?.message || ""));
         setSaving(false);
         return;
       }
-      elementId = el.id;
+      elementId = created.id;
     } else {
-      const { error } = await supabase
+      // อัปเดตชื่อ
+      const { error: elErr } = await supabase
         .from("project_structure_elements")
-        .update({ name: form.name.trim(), updated_at: new Date().toISOString() })
+        .update({ name: form.name.trim() })
         .eq("id", elementId);
-      if (error) {
-        alert("อัปเดตชื่อไม่สำเร็จ: " + error.message);
+
+      if (elErr) {
+        alert("อัปเดตชื่อชิ้นงานไม่สำเร็จ: " + elErr.message);
         setSaving(false);
         return;
       }
     }
 
+    /* -------------------------------------------
+       B) บันทึกข้อมูลหลักของฐานราก
+       ตาราง: project_footing_inputs
+       เก็บ: ขนาด, ติ๊กใช้วัสดุ, item_id ต่าง ๆ, ค่าแรง
+       ------------------------------------------- */
     const inputPayload = {
       element_id: elementId,
       project_id: projectId,
+
+      // ขนาด
+      width_m: Number(form.width_m) || 0,
+      length_m: Number(form.length_m) || 0,
+      height_m: Number(form.height_m) || 0,
+      quantity: Number(form.quantity) || 1,
       footing_type: form.footing_type,
-      width_m: parseFloat(form.width_m) || 0,
-      length_m: parseFloat(form.length_m) || 0,
-      height_m: parseFloat(form.height_m) || 0,
-      quantity: parseFloat(form.quantity) || 1,
-      use_lean: form.use_lean,
-      lean_item_id: form.use_lean && form.lean_item_id ? form.lean_item_id : null,
-      lean_thickness_m: parseFloat(form.lean_thickness_m) || 0,
+      rebar_preset: preset,
+
+      // คอนกรีต / Lean
       concrete_item_id: form.concrete_item_id || null,
+      use_lean: form.use_lean,
+      lean_item_id: form.lean_item_id || null,
+      lean_thickness_m: Number(form.lean_thickness_m) || 0,
+
+      // เสาเข็ม
       use_pile: form.use_pile,
-      pile_item_id: form.use_pile && form.pile_item_id ? form.pile_item_id : null,
-      pile_per_footing: parseFloat(form.pile_per_footing) || 0,
+      pile_item_id: form.pile_item_id || null,
+      pile_per_footing: Number(form.pile_per_footing) || 0,
+
+      // ทราย
       use_sand: form.use_sand,
-      sand_item_id: form.use_sand && form.sand_item_id ? form.sand_item_id : null,
-      sand_thickness_m: parseFloat(form.sand_thickness_m) || 0,
+      sand_item_id: form.sand_item_id || null,
+      sand_thickness_m: Number(form.sand_thickness_m) || 0,
+
+      // ไม้แบบ
       use_formwork: form.use_formwork,
-      formwork_item_id:
-        form.use_formwork && form.formwork_item_id ? form.formwork_item_id : null,
+      formwork_item_id: form.formwork_item_id || null,
+
+      // ดินขุด / ถมกลับ
+      use_excavate: form.use_excavate,
+      excavate_item_id: form.excavate_item_id || null,
+      excavate_width_m: Number(form.excavate_width_m) || 0,
+      excavate_length_m: Number(form.excavate_length_m) || 0,
+      excavate_height_m: Number(form.excavate_height_m) || 0,
       use_backfill: form.use_backfill,
-      backfill_item_id:
-        form.use_backfill && form.backfill_item_id ? form.backfill_item_id : null,
-      covering_m: parseFloat(form.covering_m) || 0,
-      hook_m: parseFloat(form.hook_m) || 0,
-      note: form.note.trim() || null,
-      updated_at: new Date().toISOString(),
-            use_excavate: form.use_excavate,
-      excavate_item_id:
-        form.use_excavate && form.excavate_item_id ? form.excavate_item_id : null,
-      excavate_width_m: parseFloat(form.excavate_width_m) || 0,
-      excavate_length_m: parseFloat(form.excavate_length_m) || 0,
-      excavate_height_m: parseFloat(form.excavate_height_m) || 0,
+      backfill_item_id: form.backfill_item_id || null,
 
+      // ตะปู / ลวด / ค้ำยัน / เคร่า
       use_nail: form.use_nail,
-      nail_item_id: form.use_nail && form.nail_item_id ? form.nail_item_id : null,
+      nail_item_id: form.nail_item_id || null,
       use_wire: form.use_wire,
-      wire_item_id: form.use_wire && form.wire_item_id ? form.wire_item_id : null,
-
+      wire_item_id: form.wire_item_id || null,
       use_prop: form.use_prop,
-      prop_item_id: form.use_prop && form.prop_item_id ? form.prop_item_id : null,
-      prop_per_footing: parseFloat(form.prop_per_footing) || 0,
+      prop_item_id: form.prop_item_id || null,
+      prop_per_footing: Number(form.prop_per_footing) || 0,
       use_kera: form.use_kera,
-      kera_item_id: form.use_kera && form.kera_item_id ? form.kera_item_id : null,
-      kera_per_footing: parseFloat(form.kera_per_footing) || 0,
+      kera_item_id: form.kera_item_id || null,
+      kera_per_footing: Number(form.kera_per_footing) || 0,
 
-      formwork_labor_item_id:
-        form.use_formwork && form.formwork_labor_item_id
-          ? form.formwork_labor_item_id
-          : null,
-
-        concrete_labor_item_id: form.concrete_labor_item_id || null,
-      lean_labor_item_id:
-        form.use_lean && form.lean_labor_item_id ? form.lean_labor_item_id : null,
-      pile_labor_item_id:
-        form.use_pile && form.pile_labor_item_id ? form.pile_labor_item_id : null,
+      // ค่าแรง
+      concrete_labor_item_id: form.concrete_labor_item_id || null,
+      lean_labor_item_id: form.lean_labor_item_id || null,
+      pile_labor_item_id: form.pile_labor_item_id || null,
+      formwork_labor_item_id: form.formwork_labor_item_id || null,
       rebar_labor_item_id: form.rebar_labor_item_id || null,
+
+      // อื่น ๆ
+      covering_m: Number(form.covering_m) || 0.05,
+      hook_m: Number(form.hook_m) || 0,
+      note: form.note || null,
+      updated_at: new Date().toISOString(),
     };
 
-    const { error: inputError } = await supabase
+    // upsert ตาม element_id
+    const { error: inputErr } = await supabase
       .from("project_footing_inputs")
       .upsert(inputPayload, { onConflict: "element_id" });
 
-    if (inputError) {
-      alert("บันทึกอินพุตไม่สำเร็จ: " + inputError.message);
+    if (inputErr) {
+      alert("บันทึกข้อมูลฐานรากไม่สำเร็จ: " + inputErr.message);
       setSaving(false);
       return;
     }
 
-    // ลบเหล็กเก่าแล้วใส่ใหม่
+    /* -------------------------------------------
+       C) บันทึกเหล็ก A–E
+       ตาราง: project_footing_rebar
+       1 แถวต่อ 1 position_code
+       ------------------------------------------- */
+    // ลบของเก่าก่อน แล้วใส่ชุดใหม่
     await supabase.from("project_footing_rebar").delete().eq("element_id", elementId);
 
-        const rebarPayload = form.rebar
-      .filter((r) => r.item_id || r.spacing_m || r.bar_count || r.length_per_bar_m)
-      .map((r, index) => ({
-        element_id: elementId,
-        project_id: projectId,
-        position_code: r.position_code,
-        item_id: r.item_id || null,
-        spacing_m: parseFloat(r.spacing_m) || 0,
-        bar_count: parseFloat(r.bar_count) || 0,
-        length_per_bar_m: parseFloat(r.length_per_bar_m) || 0,
-        bar_shape: r.bar_shape || null,
-        orientation: r.orientation || null,
-        covering_m: parseFloat(r.covering_m) || 0,
-        hook_total_m: parseFloat(r.hook_total_m) || 0,
-        is_auto_count: r.auto_calc,
-        is_auto_length: r.auto_calc,
-        sort_order: index,
-      }));
+    const rebarPayload = form.rebar
+  .filter(
+    (r) =>
+      r.item_id ||
+      Number(r.bar_count) > 0 ||
+      Number(r.length_per_bar_m) > 0
+  )
+  .map((r, idx) => ({
+    element_id: elementId,
+    project_id: projectId,
+    position_code: r.position_code, // A B C D E
+    item_id: r.item_id || null,
+    spacing_m: Number(r.spacing_m) || 0,
+    bar_count: Number(r.bar_count) || 0,
+    length_per_bar_m: Number(r.length_per_bar_m) || 0,
+    is_auto_count: !!r.is_auto_count,
+    is_auto_length: !!r.is_auto_length,
+    sort_order: idx + 1,
+    bar_shape: r.bar_shape || null,
+    orientation: r.orientation || null,
+    covering_m: Number(r.covering_m) || 0.05,
+    hook_total_m: Number(r.hook_total_m) || 0,
+  }));
 
-    if (rebarPayload.length > 0) {
-      const { error: rebarError } = await supabase
-        .from("project_footing_rebar")
-        .insert(rebarPayload);
-      if (rebarError) {
-        alert("บันทึกเหล็กไม่สำเร็จ: " + rebarError.message);
-        setSaving(false);
-        return;
-      }
-    }
+if (rebarPayload.length > 0) {
+  const { error: rebarErr } = await supabase
+    .from("project_footing_rebar")
+    .insert(rebarPayload);
 
+  if (rebarErr) {
+    alert("บันทึกเหล็กไม่สำเร็จ: " + rebarErr.message);
+    return;
+  }
+}
+
+    /* -------------------------------------------
+       D) รีเฟรชรายการซ้ายมือ + เลือกชิ้นที่เพิ่งบันทึก
+       ------------------------------------------- */
     await loadElements();
     setSelectedId(elementId);
-    setSaving(false);
     alert("บันทึกสำเร็จ");
-  };
+  } catch (err: any) {
+    alert("เกิดข้อผิดพลาด: " + (err?.message || String(err)));
+  } finally {
+    setSaving(false);
+  }
+};
 
   const handleDelete = async () => {
     if (!selectedId) return;
@@ -1024,7 +1310,6 @@ export default function FootingClient({ projectId }: { projectId: string }) {
   };
 
 
-
 function calcRebarLength(
   positionCode: string,
   barShape: string,
@@ -1033,14 +1318,41 @@ function calcRebarLength(
   l: number,
   h: number,
   cover: number,
-  hook: number
+  hook: number,
+  preset?: string
 ) {
   const shapeCode = isBarShapeCode(barShape)
     ? barShape
     : legacyShapeToCode(barShape);
 
-  // ปลอก C หรือรหัส 61 ใช้สูตรรอบฐาน
-  if (positionCode === "C" || shapeCode === "61") {
+  // E = เหล็กรัดรอบ (เดิม)
+  if (positionCode === "E") {
+    const clearW = Math.max(w - 2 * cover, 0);
+    const clearL = Math.max(l - 2 * cover, 0);
+    return 2 * clearW + 2 * clearL + hook;
+  }
+
+  // ใหม่: U3 + (A หรือ B) + รูป 61
+  if (
+    preset === "pile-u3" &&
+    (positionCode === "A" || positionCode === "B") &&
+    shapeCode === "61"
+  ) {
+    const clearH = Math.max(h - 2 * cover, 0);
+
+    if (orientation === "width") {
+      const clearW = Math.max(w - 2 * cover, 0);
+      return 2 * clearW + 2 * clearH + hook;
+    }
+    if (orientation === "length") {
+      const clearL = Math.max(l - 2 * cover, 0);
+      return 2 * clearL + 2 * clearH + hook;
+    }
+    return 0;
+  }
+
+  // รูป 61 ทั่วไป (เดิม)
+  if (shapeCode === "61") {
     return calcBarLength({
       code: "61",
       A: 0,
@@ -1052,6 +1364,7 @@ function calcRebarLength(
     });
   }
 
+  // A/B/C/D ทั่วไป (เดิม)
   const alongWidth = orientation === "width";
   const A = Math.max((alongWidth ? w : l) - 2 * cover, 0);
 
@@ -1065,9 +1378,8 @@ function calcRebarLength(
     length: l,
   });
 }
-
   const calcRebarCount = (
-    orientation: Orientation,
+    orientation: Orientation | string,
     width: number,
     length: number,
     spacing: number
@@ -1079,34 +1391,48 @@ function calcRebarLength(
     return measure / spacing + 1;
   };
 
-  const applyRebarAuto = (row: RebarRow, base: FormState): RebarRow => {
-    if (!row.auto_calc) return row;
-    const w = parseFloat(base.width_m) || 0;
-    const l = parseFloat(base.length_m) || 0;
-    const h = parseFloat(base.height_m) || 0;
-    const cover = parseFloat(row.covering_m) || 0;
-    const hook = parseFloat(row.hook_total_m) || 0;
-    const spacing = parseFloat(row.spacing_m) || 0;
+ const applyRebarAuto = (row: RebarRow, base: FormState): RebarRow => {
+  // ไม่ได้เปิด auto อะไรเลย → ไม่แตะ
+  if (!row.is_auto_count && !row.is_auto_length) return row;
 
-    const lengthVal = calcRebarLength(
-      row.position_code,
-      row.bar_shape,
-      row.orientation,
-      w,
-      l,
-      h,
-      cover,
-      hook
-    );
-    const countVal = calcRebarCount(row.orientation, w, l, spacing);
+  const w = parseFloat(base.width_m) || 0;
+  const l = parseFloat(base.length_m) || 0;
+  const h = parseFloat(base.height_m) || 0;
+  const cover = parseFloat(row.covering_m) || 0;
+  const hook = parseFloat(row.hook_total_m) || 0;
+  const spacing = parseFloat(row.spacing_m) || 0;
 
-    return {
-      ...row,
-      length_per_bar_m: lengthVal > 0 ? String(Number(lengthVal.toFixed(4))) : row.length_per_bar_m,
-      bar_count: countVal > 0 ? String(Number(countVal.toFixed(4))) : row.bar_count,
-    };
+  const lengthVal = calcRebarLength(
+    row.position_code,
+    row.bar_shape,
+    row.orientation,
+    w,
+    l,
+    h,
+    cover,
+    hook,
+    preset
+  );
+
+  const countVal = calcRebarCount(
+    row.orientation as Orientation,
+    w,
+    l,
+    spacing
+  );
+
+  return {
+    ...row,
+    length_per_bar_m:
+      row.is_auto_length && lengthVal > 0
+        ? String(Number(lengthVal.toFixed(4)))
+        : row.length_per_bar_m,
+    bar_count:
+      row.is_auto_count && countVal > 0
+        ? String(Number(countVal.toFixed(4)))
+        : row.bar_count,
   };
-
+};
   const updateRebarField = (
     code: PositionCode,
     field: keyof RebarRow,
@@ -1246,8 +1572,8 @@ function calcRebarLength(
               onClick={() => loadElementDetail(el.id)}
               className={`w-full text-left text-sm px-3 py-2 rounded-md border ${
                 selectedId === el.id
-                  ? "bg-blue-50 border-blue-300"
-                  : "bg-white hover:bg-slate-50"
+                  ? "bg-blue-200 border-blue-500 text-slate-800"
+                  : "bg-white hover:bg-slate-50 text-slate-700"
               }`}
             >
               {el.name}
@@ -1270,13 +1596,17 @@ function calcRebarLength(
       </CardHeader>
       <CardContent>
         <FootingPreview
-          widthM={parseFloat(form.width_m) || 0}
-          lengthM={parseFloat(form.length_m) || 0}
-          heightM={parseFloat(form.height_m) || 0}
-          rebar={form.rebar}
-          highlight={hoverRebar}
-          usePile={form.use_pile}
-        />
+  widthM={parseFloat(form.width_m) || 0}
+  lengthM={parseFloat(form.length_m) || 0}
+  heightM={parseFloat(form.height_m) || 0}
+  rebar={form.rebar}
+  highlight={hoverRebar}
+  preset={preset}
+  usePile={form.use_pile}
+  showSoil={true}
+  showSand={form.use_lean}   // ถ้ามี
+/>
+      
       </CardContent>
     </Card>
 
@@ -1298,25 +1628,43 @@ function calcRebarLength(
               placeholder="F1"
             />
           </div>
-          <div className="space-y-1">
-            <Label>ชนิดฐานราก</Label>
-            <select
-              className="w-full border rounded-md h-9 px-3 text-sm"
-              value={form.footing_type}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  footing_type: e.target.value as FootingType,
-                })
-              }
-            >
-              {FOOTING_TYPES.map((t) => (
-                <option key={t.value} value={t.value}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* ชนิดฐานราก */}
+<div className="mb-3">
+  <label className="block text-sm mb-1 text-slate-300">ชนิดฐานราก</label>
+  <select
+    value={footingType}
+    onChange={(e) => handleFootingTypeChange(e.target.value as "pile" | "normal")}
+    className="w-full rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm text-white"
+  >
+    <option value="pile">เสาเข็ม</option>
+    <option value="normal">ฐานแผ่</option>
+  </select>
+</div>
+
+{/* รูปแบบเหล็กเสริม */}
+<div className="mb-3">
+  <label className="block text-sm mb-1 text-slate-300">รูปแบบเหล็กเสริม</label>
+  <select
+  value={preset}
+  onChange={(e) => {
+    const p = e.target.value as FootingPreset;
+    setPreset(p);
+  }}
+  className="w-full rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm text-white"
+>
+    {FOOTING_PRESETS
+      .filter((p) =>
+        footingType === "pile"
+          ? p.value.startsWith("pile-")
+          : p.value.startsWith("normal-")
+      )
+      .map((p) => (
+        <option key={p.value} value={p.value}>
+          {p.label}
+        </option>
+      ))}
+  </select>
+</div>
           <div className="space-y-1">
             <Label>จำนวน (ฐาน)</Label>
             <Input
@@ -1746,221 +2094,231 @@ function calcRebarLength(
           </div>
 
           {form.rebar.map((row) => {
-            const isTie = row.position_code === "C";
+  const isTie = row.position_code === "E";
 
-            return (
-              <div
-                key={row.position_code}
-                className="border rounded-md p-3 space-y-2"
-                onMouseEnter={() => setHoverRebar(row.position_code)}
-                onMouseLeave={() => setHoverRebar(null)}
+  return (
+    <div
+      key={row.position_code}
+      className="border rounded-md p-3 space-y-2"
+      onMouseEnter={() => setHoverRebar(row.position_code)}
+      onMouseLeave={() => setHoverRebar(null)}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm font-medium">{row.label}</p>
+
+        {/* กรณีไม่ใช่เหล็กรัด (E) */}
+        {!isTie && (
+          <div className="flex items-center gap-4">
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={row.is_auto_count}
+                onChange={(e) =>
+                  updateRebarField(
+                    row.position_code,
+                    "is_auto_count",
+                    e.target.checked
+                  )
+                }
+              />
+              คำนวณจำนวนอัตโนมัติ
+            </label>
+
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={row.is_auto_length}
+                onChange={(e) =>
+                  updateRebarField(
+                    row.position_code,
+                    "is_auto_length",
+                    e.target.checked
+                  )
+                }
+              />
+              คำนวณความยาวอัตโนมัติ
+            </label>
+          </div>
+        )}
+
+        {/* กรณีเป็นเหล็กรัด (E) */}
+        {isTie && (
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={
+                !!row.item_id || parseFloat(row.length_per_bar_m) > 0
+              }
+              onChange={(e) => {
+                if (!e.target.checked) {
+                  updateRebarField(row.position_code, "item_id", "");
+                  updateRebarField(row.position_code, "length_per_bar_m", "");
+                  updateRebarField(row.position_code, "bar_count", "");
+                  updateRebarField(row.position_code, "is_auto_count", false);
+                } else {
+                  updateRebarField(row.position_code, "is_auto_count", true);
+                  updateRebarField(
+                    row.position_code,
+                    "covering_m",
+                    row.covering_m || "0.05"
+                  );
+                }
+              }}
+            />
+            ใช้เหล็กรัดรอบ
+          </label>
+        )}
+      </div>
+
+      {/* ส่วนฟอร์มรายละเอียด (แสดงเมื่อไม่ใช่ tie หรือเมื่อเปิดใช้) */}
+      {(!isTie || row.is_auto_count || row.item_id) && (
+        <>
+          <MasterSelect
+            items={materialOptions}
+            value={row.item_id}
+            onChange={(id) =>
+              updateRebarField(row.position_code, "item_id", id)
+            }
+            placeholder="-- ชนิดเหล็ก --"
+          />
+
+          {!isTie && (
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                className="w-full border rounded-md h-9 px-3 text-sm relative z-10"
+                value={
+                  isBarShapeCode(String(row.bar_shape))
+                    ? row.bar_shape
+                    : legacyShapeToCode(row.bar_shape)
+                }
+                onChange={(e) =>
+                  updateRebarField(
+                    row.position_code,
+                    "bar_shape",
+                    e.target.value
+                  )
+                }
               >
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm font-medium">{row.label}</p>
-                  {!isTie && (
-                    <label className="flex items-center gap-1 text-xs text-slate-500">
-                      <input
-                        type="checkbox"
-                        checked={row.auto_calc}
-                        onChange={(e) =>
-                          updateRebarField(
-                            row.position_code,
-                            "auto_calc",
-                            e.target.checked
-                          )
-                        }
-                      />
-                      คำนวณอัตโนมัติ
-                    </label>
-                  )}
-                </div>
+                {FOOTING_BAR_SHAPES.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.code} — {s.nameTh}
+                  </option>
+                ))}
+              </select>
 
-                {isTie && (
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={
-                        !!row.item_id || parseFloat(row.length_per_bar_m) > 0
-                      }
-                      onChange={(e) => {
-                        if (!e.target.checked) {
-                          updateRebarField(row.position_code, "item_id", "");
-                          updateRebarField(
-                            row.position_code,
-                            "length_per_bar_m",
-                            ""
-                          );
-                          updateRebarField(row.position_code, "bar_count", "");
-                          updateRebarField(
-                            row.position_code,
-                            "auto_calc",
-                            false
-                          );
-                        } else {
-                          updateRebarField(
-                            row.position_code,
-                            "auto_calc",
-                            true
-                          );
-                          updateRebarField(
-                            row.position_code,
-                            "covering_m",
-                            row.covering_m || "0.05"
-                          );
-                        }
-                      }}
-                    />
-                    ใช้เหล็กรัดรอบ
-                  </label>
-                )}
+              <select
+                className="w-full border rounded-md h-9 px-3 text-sm"
+                value={row.orientation}
+                onChange={(e) =>
+                  updateRebarField(
+                    row.position_code,
+                    "orientation",
+                    e.target.value
+                  )
+                }
+              >
+                <option value="">-- แนวจัดวาง --</option>
+                <option value="width">ด้านกว้าง</option>
+                <option value="length">ด้านยาว</option>
+              </select>
+            </div>
+          )}
 
-                {(!isTie || row.auto_calc || row.item_id) && (
-                  <>
-                    <MasterSelect
-                      items={materialOptions}
-                      value={row.item_id}
-                      onChange={(id) =>
-                        updateRebarField(row.position_code, "item_id", id)
-                      }
-                      placeholder="-- ชนิดเหล็ก --"
-                    />
+          <div
+            className={`grid gap-2 ${
+              isTie ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-3"
+            }`}
+          >
+            {!isTie && (
+              <Input
+                type="number"
+                step="0.01"
+                placeholder="ระยะ @ ม."
+                value={row.spacing_m}
+                onChange={(e) =>
+                  updateRebarField(
+                    row.position_code,
+                    "spacing_m",
+                    e.target.value
+                  )
+                }
+              />
+            )}
+            <Input
+              type="number"
+              step="0.001"
+              placeholder="Cover ม."
+              value={row.covering_m}
+              onChange={(e) =>
+                updateRebarField(
+                  row.position_code,
+                  "covering_m",
+                  e.target.value
+                )
+              }
+            />
+            <Input
+              type="number"
+              step="0.01"
+              placeholder="งอหัวรวม 2 ด้าน ม."
+              value={row.hook_total_m}
+              onChange={(e) =>
+                updateRebarField(
+                  row.position_code,
+                  "hook_total_m",
+                  e.target.value
+                )
+              }
+            />
+          </div>
 
-                    {!isTie && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <select
-  className="w-full border rounded-md h-9 px-3 text-sm relative z-10"
-  value={
-    isBarShapeCode(String(row.bar_shape))
-      ? row.bar_shape
-      : legacyShapeToCode(row.bar_shape)
-  }
-  onChange={(e) =>
-    updateRebarField(row.position_code, "bar_shape", e.target.value)
-  }
->
-  {FOOTING_BAR_SHAPES.map((s) => (
-    <option key={s.code} value={s.code}>
-      {s.code} — {s.nameTh}
-    </option>
-  ))}
-</select>
-                        <select
-                          className="w-full border rounded-md h-9 px-3 text-sm"
-                          value={row.orientation}
-                          onChange={(e) =>
-                            updateRebarField(
-                              row.position_code,
-                              "orientation",
-                              e.target.value
-                            )
-                          }
-                        >
-                          <option value="">-- แนวจัดวาง --</option>
-                          <option value="width">ด้านกว้าง</option>
-                          <option value="length">ด้านยาว</option>
-                        </select>
-                      </div>
-                    )}
-
-                    <div
-                      className={`grid gap-2 ${
-                        isTie ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-3"
-                      }`}
-                    >
-                      {!isTie && (
-                        <Input
-                          type="number"
-                          step="0.01"
-                          placeholder="ระยะ @ ม."
-                          value={row.spacing_m}
-                          onChange={(e) =>
-                            updateRebarField(
-                              row.position_code,
-                              "spacing_m",
-                              e.target.value
-                            )
-                          }
-                        />
-                      )}
-                      <Input
-                        type="number"
-                        step="0.001"
-                        placeholder="Cover ม."
-                        value={row.covering_m}
-                        onChange={(e) =>
-                          updateRebarField(
-                            row.position_code,
-                            "covering_m",
-                            e.target.value
-                          )
-                        }
-                      />
-                      <Input
-                        type="number"
-                        step="0.01"
-                        placeholder="งอหัวรวม 2 ด้าน ม."
-                        value={row.hook_total_m}
-                        onChange={(e) =>
-                          updateRebarField(
-                            row.position_code,
-                            "hook_total_m",
-                            e.target.value
-                          )
-                        }
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <Label className="text-xs text-slate-500">
-                          จำนวนเส้น
-                        </Label>
-                        <Input
-                          type="number"
-                          step="0.01"
-                          value={row.bar_count}
-                          onChange={(e) => {
-                            updateRebarField(
-                              row.position_code,
-                              "auto_calc",
-                              false
-                            );
-                            updateRebarField(
-                              row.position_code,
-                              "bar_count",
-                              e.target.value
-                            );
-                          }}
-                        />
-                      </div>
-                      <div>
-                        <Label className="text-xs text-slate-500">
-                          ยาว/ท่อน (ม.)
-                        </Label>
-                        <Input
-                          type="number"
-                          step="0.0001"
-                          value={row.length_per_bar_m}
-                          onChange={(e) => {
-                            updateRebarField(
-                              row.position_code,
-                              "auto_calc",
-                              false
-                            );
-                            updateRebarField(
-                              row.position_code,
-                              "length_per_bar_m",
-                              e.target.value
-                            );
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <Label className="text-xs text-slate-500">จำนวนเส้น</Label>
+              <Input
+                type="number"
+                step="0.01"
+                value={row.bar_count}
+                onChange={(e) => {
+                  updateRebarField(
+                    row.position_code,
+                    "is_auto_count",
+                    false
+                  );
+                  updateRebarField(
+                    row.position_code,
+                    "bar_count",
+                    e.target.value
+                  );
+                }}
+              />
+            </div>
+            <div>
+              <Label className="text-xs text-slate-500">ยาว/ท่อน (ม.)</Label>
+              <Input
+                type="number"
+                step="0.0001"
+                value={row.length_per_bar_m}
+                onChange={(e) => {
+                  updateRebarField(
+                    row.position_code,
+                    "is_auto_length",
+                    false
+                  );
+                  updateRebarField(
+                    row.position_code,
+                    "length_per_bar_m",
+                    e.target.value
+                  );
+                }}
+              />
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+})}
 
           <div className="space-y-1">
             <Label>หมายเหตุ</Label>

@@ -1,0 +1,408 @@
+"use client";
+
+type RebarRow = {
+  position_code: string;
+  label: string;
+  bar_count: string;
+  orientation: string;
+  covering_m: string;
+  length_per_bar_m: string;
+  auto_calc: boolean;
+  item_id: string;
+  bar_shape?: string;
+};
+
+type Props = {
+  widthM: number;
+  lengthM: number;
+  heightM: number;
+  rebar: RebarRow[];
+  highlight?: string | null;
+};
+
+function n(v: string | number | undefined, fallback = 0) {
+  const x = typeof v === "number" ? v : parseFloat(String(v ?? ""));
+  return Number.isFinite(x) ? x : fallback;
+}
+
+/** ไอคอนรูปดัดเล็กตามรหัส */
+function ShapeIcon({ code }: { code: string }) {
+  const c = "#334155";
+  if (code === "11") {
+    return (
+      <svg width="40" height="28" viewBox="0 0 40 28">
+        <path d="M4 8 H28 V22" fill="none" stroke={c} strokeWidth="2" />
+      </svg>
+    );
+  }
+  if (code === "21") {
+    return (
+      <svg width="40" height="28" viewBox="0 0 40 28">
+        <path d="M8 6 V20 H32 V6" fill="none" stroke={c} strokeWidth="2" />
+      </svg>
+    );
+  }
+  if (code === "61") {
+    return (
+      <svg width="40" height="28" viewBox="0 0 40 28">
+        <rect x="6" y="6" width="28" height="16" fill="none" stroke={c} strokeWidth="2" />
+      </svg>
+    );
+  }
+  // 00 เส้นตรง
+  return (
+    <svg width="40" height="28" viewBox="0 0 40 28">
+      <line x1="4" y1="14" x2="36" y2="14" stroke={c} strokeWidth="2" />
+    </svg>
+  );
+}
+
+/** วาดเหล็ก 1 เส้นในรูปด้าน ตามรหัสรูปดัด */
+function BarProfile({
+  code,
+  x,
+  yTop,
+  yBot,
+  width,
+  color,
+  className,
+}: {
+  code: string;
+  x: number;
+  yTop: number;
+  yBot: number;
+  width: number;
+  color: string;
+  className?: string;
+}) {
+  const leg = Math.max(yBot - yTop, 4);
+  const half = width / 2;
+
+  // 00 เส้นตรง
+  if (code === "00" || code === "L") {
+    return (
+      <line
+        x1={x - half}
+        y1={yBot}
+        x2={x + half}
+        y2={yBot}
+        stroke={color}
+        strokeWidth="2"
+        className={className}
+      />
+    );
+  }
+
+  // 11 งอฉากข้างเดียว (ขาซ้าย)
+  if (code === "11") {
+    return (
+      <path
+        d={`M ${x - half} ${yTop} L ${x - half} ${yBot} L ${x + half} ${yBot}`}
+        fill="none"
+        stroke={color}
+        strokeWidth="2"
+        className={className}
+      />
+    );
+  }
+
+  // 21 / U ตัว U สองขา
+  if (code === "21" || code === "U" || code === "U_INV") {
+    return (
+      <path
+        d={`M ${x - half} ${yTop} L ${x - half} ${yBot} L ${x + half} ${yBot} L ${x + half} ${yTop}`}
+        fill="none"
+        stroke={color}
+        strokeWidth="2"
+        className={className}
+      />
+    );
+  }
+
+  // อื่น ๆ — จุด
+  return (
+    <circle cx={x} cy={yBot} r="3" fill={color} className={className} />
+  );
+}
+
+export function FootingPreview({
+  widthM,
+  lengthM,
+  heightM,
+  rebar,
+  highlight = null,
+}: Props) {
+  const W = Math.max(0.3, widthM || 1.5);
+  const L = Math.max(0.3, lengthM || 1.5);
+  const T = Math.max(0.15, heightM || 0.4);
+
+  const bot = rebar.find((r) => r.position_code === "B");
+  const top = rebar.find((r) => r.position_code === "A");
+  const tie = rebar.find((r) => r.position_code === "C");
+
+  const botCount = Math.max(0, Math.round(n(bot?.bar_count, 0)));
+  const topCount = Math.max(0, Math.round(n(top?.bar_count, 0)));
+  const useTie =
+    !!tie &&
+    (!!tie.item_id || n(tie.length_per_bar_m) > 0 || n(tie.bar_count) > 0);
+
+  const cover = n(bot?.covering_m ?? top?.covering_m, 0.05);
+
+  const maxPx = 240;
+  const scale = maxPx / Math.max(W, L);
+  const planW = W * scale;
+  const planH = L * scale;
+  const covPx = Math.max(4, cover * scale);
+
+  const secScale = 130 / Math.max(W, T * 2.2);
+  const secW = W * secScale;
+  const secT = T * secScale;
+  const secCov = Math.max(3, cover * secScale);
+
+  function lineClass(code: string) {
+    if (!highlight) return "opacity-100";
+    return highlight === code ? "opacity-100" : "opacity-20";
+  }
+
+  const botLines = Math.min(Math.max(botCount, 0), 16);
+  const topLines = Math.min(Math.max(topCount, 0), 12);
+
+  const conc = W * L * T;
+  const formSide = 2 * (W + L) * T;
+
+  return (
+    <div className="space-y-3">
+      <div className="text-xs font-medium text-slate-500">แบบสด 2D</div>
+
+      {/* แผน */}
+      <div className="rounded-lg border bg-slate-50 p-3 flex justify-center">
+        <svg width="100%" viewBox={`0 0 ${planW + 70} ${planH + 50}`} className="max-w-full">
+          <text x={(planW + 70) / 2} y="14" textAnchor="middle" fill="#64748b" fontSize="11">
+            แผน (มองบน)
+          </text>
+          <rect x="40" y="22" width={planW} height={planH} fill="#e2e8f0" stroke="#334155" strokeWidth="2" rx="2" />
+          <rect
+            x={40 + covPx}
+            y={22 + covPx}
+            width={Math.max(4, planW - 2 * covPx)}
+            height={Math.max(4, planH - 2 * covPx)}
+            fill="none"
+            stroke="#94a3b8"
+            strokeDasharray="4 3"
+            strokeWidth="1"
+          />
+
+          {botLines > 0 &&
+            Array.from({ length: botLines }).map((_, i) => {
+              const t = botLines === 1 ? 0.5 : i / (botLines - 1);
+              const y = 22 + covPx + t * (planH - 2 * covPx);
+              return (
+                <line
+                  key={`bx-${i}`}
+                  x1={40 + covPx}
+                  y1={y}
+                  x2={40 + planW - covPx}
+                  y2={y}
+                  stroke="#0284c7"
+                  strokeWidth="2"
+                  className={lineClass("B")}
+                />
+              );
+            })}
+          {botLines > 0 &&
+            Array.from({ length: botLines }).map((_, i) => {
+              const t = botLines === 1 ? 0.5 : i / (botLines - 1);
+              const x = 40 + covPx + t * (planW - 2 * covPx);
+              return (
+                <line
+                  key={`by-${i}`}
+                  x1={x}
+                  y1={22 + covPx}
+                  x2={x}
+                  y2={22 + planH - covPx}
+                  stroke="#0ea5e9"
+                  strokeWidth="1.5"
+                  className={lineClass("B")}
+                />
+              );
+            })}
+          {topLines > 0 &&
+            Array.from({ length: topLines }).map((_, i) => {
+              const t = topLines === 1 ? 0.5 : i / (topLines - 1);
+              const y = 22 + covPx + 4 + t * (planH - 2 * covPx - 8);
+              return (
+                <line
+                  key={`tx-${i}`}
+                  x1={40 + covPx + 4}
+                  y1={y}
+                  x2={40 + planW - covPx - 4}
+                  y2={y}
+                  stroke="#7c3aed"
+                  strokeWidth="1.5"
+                  strokeDasharray="5 3"
+                  className={lineClass("A")}
+                />
+              );
+            })}
+          {useTie && (
+            <rect
+              x={40 + covPx}
+              y={22 + covPx}
+              width={Math.max(4, planW - 2 * covPx)}
+              height={Math.max(4, planH - 2 * covPx)}
+              fill="none"
+              stroke="#059669"
+              strokeWidth="2"
+              className={lineClass("C")}
+            />
+          )}
+
+          <text x={40 + planW / 2} y={22 + planH + 16} textAnchor="middle" fontSize="11" fill="#475569">
+            {W.toFixed(2)} ม.
+          </text>
+          <text
+            x="14"
+            y={22 + planH / 2}
+            textAnchor="middle"
+            fontSize="11"
+            fill="#475569"
+            transform={`rotate(-90, 14, ${22 + planH / 2})`}
+          >
+            {L.toFixed(2)} ม.
+          </text>
+        </svg>
+      </div>
+
+      {/* รูปด้าน */}
+            {/* รูปด้าน — แสดงรูปดัด ไม่ใช่แค่จุด */}
+      <div className="rounded-lg border bg-slate-50 p-3 flex justify-center">
+        <svg
+          width="100%"
+          viewBox={`0 0 ${secW + 80} ${secT + 64}`}
+          className="max-w-full"
+        >
+          <text
+            x={(secW + 80) / 2}
+            y="14"
+            textAnchor="middle"
+            fill="#64748b"
+            fontSize="11"
+          >
+            รูปด้าน (หนา {T.toFixed(2)} ม.)
+          </text>
+
+          {/* คอนกรีตฐาน */}
+          <rect
+            x="28"
+            y="22"
+            width={secW}
+            height={secT}
+            fill="#e2e8f0"
+            stroke="#334155"
+            strokeWidth="2"
+          />
+
+          {/* เส้น cover */}
+          <line
+            x1="28"
+            y1={22 + secCov}
+            x2={28 + secW}
+            y2={22 + secCov}
+            stroke="#94a3b8"
+            strokeDasharray="3 2"
+            strokeWidth="1"
+          />
+          <line
+            x1="28"
+            y1={22 + secT - secCov}
+            x2={28 + secW}
+            y2={22 + secT - secCov}
+            stroke="#94a3b8"
+            strokeDasharray="3 2"
+            strokeWidth="1"
+          />
+
+          {/* เหล็กล่าง B — รูปดัด */}
+          {botLines > 0 &&
+            Array.from({ length: Math.min(botLines, 5) }).map((_, i) => {
+              const count = Math.min(botLines, 5);
+              const t = count === 1 ? 0.5 : i / (count - 1);
+              const x = 28 + secCov + t * (secW - 2 * secCov);
+              const barW = Math.max(secW * 0.12, 16);
+              return (
+                <BarProfile
+                  key={`bb-${i}`}
+                  code={String(bot?.bar_shape || "00")}
+                  x={x}
+                  yTop={22 + secCov}
+                  yBot={22 + secT - secCov}
+                  width={barW}
+                  color="#0284c7"
+                  className={lineClass("B")}
+                />
+              );
+            })}
+
+          {/* เหล็กบน A — รูปดัด (ถ้ามี) */}
+          {topLines > 0 &&
+            Array.from({ length: Math.min(topLines, 4) }).map((_, i) => {
+              const count = Math.min(topLines, 4);
+              const t = count === 1 ? 0.5 : i / (count - 1);
+              const x = 28 + secCov + 8 + t * (secW - 2 * secCov - 16);
+              const barW = Math.max(secW * 0.1, 14);
+              return (
+                <BarProfile
+                  key={`tb-${i}`}
+                  code={String(top?.bar_shape || "00")}
+                  x={x}
+                  yTop={22 + secCov}
+                  yBot={22 + secT - secCov}
+                  width={barW}
+                  color="#7c3aed"
+                  className={lineClass("A")}
+                />
+              );
+            })}
+
+          <text
+            x={28 + secW + 10}
+            y={22 + secT / 2}
+            fontSize="11"
+            fill="#475569"
+          >
+            {T.toFixed(2)} ม.
+          </text>
+        </svg>
+      </div>
+
+      {/* ไอคอนรูปดัดที่เลือก */}
+      <div className="rounded-lg border bg-slate-50 p-2 space-y-1">
+        <div className="text-[11px] text-slate-500 mb-1">รูปดัดที่เลือก</div>
+        <div className="flex flex-wrap gap-2">
+          {rebar
+            .filter((r) => r.position_code !== "D")
+            .map((r) => (
+              <div
+                key={r.position_code}
+                className={`flex items-center gap-1 rounded border px-2 py-1 ${
+                  highlight === r.position_code ? "border-sky-500 bg-sky-50" : "border-slate-200"
+                }`}
+              >
+                <span className="text-[10px] font-medium text-slate-600">{r.position_code}</span>
+                <ShapeIcon code={String(r.bar_shape || "00")} />
+              </div>
+            ))}
+        </div>
+      </div>
+
+      {/* สรุปคร่าว ๆ จากมิติ */}
+      <div className="text-[11px] text-slate-500 space-y-0.5 px-1 border-t pt-2">
+        <div>คอนกรีตประมาณ {conc.toFixed(3)} ลบ.ม. / ฐาน</div>
+        <div>ไม้แบบด้านข้างประมาณ {formSide.toFixed(2)} ตร.ม. / ฐาน</div>
+        <div className="text-slate-400">* สรุปจริงยังอิง Check / Report หลัง Refresh</div>
+      </div>
+    </div>
+  );
+}
+
+

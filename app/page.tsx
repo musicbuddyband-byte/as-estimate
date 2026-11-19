@@ -305,46 +305,50 @@ export default function HomePage() {
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {projects.map((project) => (
-                <Card
-                  key={project.id}
-                  className="hover:shadow-md transition-shadow cursor-pointer group"
-                >
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-base line-clamp-1">
-                      {project.name}
-                    </CardTitle>
-                    <CardDescription className="line-clamp-1">
-                      {project.client_name || "ไม่ระบุลูกค้า"}
-                      {project.location ? ` • ${project.location}` : ""}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="flex gap-2">
-                      <Button
-                        size="sm"
-                        className="flex-1"
-                        onClick={() => router.push(`/projects/${project.id}`)}
-                      >
-                        เปิด
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="text-red-600 hover:bg-red-50 hover:text-red-700"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteProject(project.id, project.name);
-                        }}
-                      >
-                        ลบ
-                      </Button>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-2">
-                      อัปเดต {new Date(project.updated_at).toLocaleDateString("th-TH")}
-                    </p>
-                  </CardContent>
-                </Card>
-              ))}
+  <Card
+    key={project.id}
+    className="hover:shadow-md transition-shadow cursor-pointer group"
+    onClick={() => router.push(`/projects/${project.id}`)}
+  >
+    <CardHeader className="pb-2">
+      <CardTitle className="text-base line-clamp-1">
+        {project.name}
+      </CardTitle>
+      <CardDescription className="line-clamp-1">
+        {project.client_name || "ไม่ระบุลูกค้า"}
+        {project.location ? ` • ${project.location}` : ""}
+      </CardDescription>
+    </CardHeader>
+    <CardContent>
+      <div className="flex gap-2">
+        <Button
+          size="sm"
+          className="flex-1"
+          onClick={(e) => {
+            e.stopPropagation();
+            router.push(`/projects/${project.id}`);
+          }}
+        >
+          เปิด
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="text-red-600 hover:bg-red-50 hover:text-red-700"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleDeleteProject(project.id, project.name);
+          }}
+        >
+          ลบ
+        </Button>
+      </div>
+      <p className="text-xs text-slate-400 mt-2">
+        อัปเดต {new Date(project.updated_at).toLocaleDateString("th-TH")}
+      </p>
+    </CardContent>
+  </Card>
+))}
             </div>
           )}
         </div>

@@ -1,15 +1,25 @@
-@import "tailwindcss";
-@import "tw-animate-css";
-@import "shadcn/tailwind.css";
+/* ========================================
+   1. Import หลัก
+======================================== */
+@import "tailwindcss";              /* Tailwind CSS v4 */
+@import "tw-animate-css";           /* แอนิเมชันเพิ่มเติม */
+@import "shadcn/tailwind.css";      /* สไตล์พื้นฐานของ shadcn/ui */
 
+/* รองรับ dark mode แบบ class (.dark) */
 @custom-variant dark (&:is(.dark *));
 
+/* ========================================
+   2. ประกาศ Theme Variables (Tailwind v4)
+   ส่วนนี้ทำให้เราใช้สีแบบ bg-background, text-primary ได้
+======================================== */
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-geist-mono);
   --font-heading: var(--font-sans);
+
+  /* สีของ Sidebar */
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -18,11 +28,15 @@
   --color-sidebar-primary: var(--sidebar-primary);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar: var(--sidebar);
+
+  /* สีของ Chart */
   --color-chart-5: var(--chart-5);
   --color-chart-4: var(--chart-4);
   --color-chart-3: var(--chart-3);
   --color-chart-2: var(--chart-2);
   --color-chart-1: var(--chart-1);
+
+  /* สีพื้นฐานของ UI */
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
@@ -39,6 +53,8 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
+
+  /* ขนาดมุมโค้ง (radius) */
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -48,12 +64,15 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* ========================================
+   3. สีโหมดสว่าง (:root)
+======================================== */
 :root {
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
+  --primary: oklch(56.347% 0.24089 260.834 / 0.863);
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
@@ -71,6 +90,8 @@
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
   --radius: 0.625rem;
+
+  /* Sidebar สว่าง */
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: oklch(0.205 0 0);
@@ -79,10 +100,14 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
+
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
 }
 
+/* ========================================
+   4. สีโหมดมืด (.dark)
+======================================== */
 .dark {
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
@@ -107,6 +132,8 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
+
+  /* Sidebar มืด */
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.488 0.243 264.376);
@@ -117,6 +144,9 @@
   --sidebar-ring: oklch(0.556 0 0);
 }
 
+/* ========================================
+   5. Base styles
+======================================== */
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -129,9 +159,14 @@
   }
 }
 
+/* ========================================
+   6. CUSTOM THEME ของโปรเจกต์นี้ (ส่วนสำคัญ)
+   ส่วนนี้เป็นการ "บังคับ" ธีมมืดแบบ futuristic
+======================================== */
 @media screen {
+  /* พื้นหลังทั้งหน้า */
   body {
-    color: #e7f4ff;
+    color: #e7f4ff; /* สีตัวอักษรหลัก */
     background:
       radial-gradient(900px 480px at 8% -10%, rgba(70, 210, 255, 0.22), transparent 60%),
       radial-gradient(700px 420px at 100% 0%, rgba(120, 90, 255, 0.2), transparent 55%),
@@ -139,10 +174,12 @@
     background-attachment: fixed;
   }
 
+  /* ปิดพื้นหลังสีอ่อนของ Tailwind */
   .bg-slate-50 {
     background-color: transparent !important;
   }
 
+  /* การ์ด / Card / Popover → แบบกระจกฝ้า */
   .bg-white,
   .bg-card,
   .bg-popover {
@@ -155,6 +192,9 @@
     backdrop-filter: blur(16px);
   }
 
+  /* ========== ปุ่ม ========== */
+
+  /* ปุ่มขาว / outline / secondary → ให้เป็นสีขาวพื้น */
   button.bg-white,
   a.bg-white,
   button.bg-background,
@@ -162,10 +202,11 @@
   button[data-variant="secondary"] {
     color: #334155 !important;
     background-color: #ffffff !important;
-    border-color: rgba(15, 23, 42, 0.16) !important;
+    border-color: rgba(11, 78, 235, 0.16) !important;
     box-shadow: none;
   }
 
+  /* ตัวอักษข้างในปุ่มขาว */
   button.bg-white *,
   a.bg-white *,
   button.bg-background *,
@@ -174,6 +215,7 @@
     color: #334155 !important;
   }
 
+  /* Hover ปุ่มขาว */
   button.bg-white:hover,
   button.bg-white:hover *,
   a.bg-white:hover,
@@ -187,6 +229,7 @@
     color: #0284c7 !important;
   }
 
+  /* Active ปุ่มขาว */
   button.bg-white:active,
   button.bg-white:active *,
   button.bg-background:active,
@@ -198,11 +241,12 @@
     color: #0f172a !important;
   }
 
+  /* ========== ข้อความ ========== */
   .text-slate-900,
   .text-slate-800,
   .text-slate-700,
   .text-card-foreground {
-    color: #e7f4ff !important;
+    color: #536e85 !important;
   }
 
   .text-slate-600,
@@ -212,6 +256,7 @@
     color: #93aec4 !important;
   }
 
+  /* ========== Input / Select / Textarea ========== */
   input,
   select,
   textarea {
@@ -225,12 +270,14 @@
     color: #7f97ab !important;
   }
 
+  /* ========== เส้นขอบ ========== */
   table .border-b,
   .border-slate-100,
   .border-slate-200 {
     border-color: rgba(130, 220, 255, 0.16) !important;
   }
 
+  /* ========== Badge / กล่องสีอ่อน ========== */
   .bg-slate-100,
   .bg-blue-100,
   .bg-amber-50,
@@ -247,23 +294,33 @@
     color: #334155 !important;
   }
 
+  /* ========== Sidebar ========== */
   aside a:hover,
-aside a:hover *,
-aside button:hover,
-aside button:hover * {
-  color: #334155 !important;
-  background-color: #f8fafc !important;
-}
+  aside a:hover *,
+  aside button:hover,
+  aside button:hover * {
+    color: #334155 !important;
+    background-color: #fffbfb !important;
+  }
 
+ /* เมนูที่ถูกเลือกใน Sidebar */
 aside a.bg-blue-600,
 aside a.bg-blue-600 *,
 aside a.bg-blue-600:hover,
 aside a.bg-blue-600:hover *,
+aside button.bg-blue-600,
+aside button.bg-blue-600 *,
+aside button.bg-blue-600:hover,
+aside button.bg-blue-600:hover *,
 aside a[class*="bg-blue-6"],
 aside a[class*="bg-blue-6"] *,
 aside a[class*="bg-blue-6"]:hover,
-aside a[class*="bg-blue-6"]:hover * {
+aside a[class*="bg-blue-6"]:hover *,
+aside button[class*="bg-blue-6"],
+aside button[class*="bg-blue-6"] *,
+aside button[class*="bg-blue-6"]:hover,
+aside button[class*="bg-blue-6"]:hover * {
   color: #f8fafc !important;
-  background-color: #2563eb !important;
+  background-color: #2581eb !important;
 }
 }
