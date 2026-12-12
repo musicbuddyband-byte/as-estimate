@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import AppSidebar from "@/components/AppSidebar";
+
 
 type Project = { id: string; name: string };
 
@@ -24,11 +24,11 @@ const CATEGORIES = [
   href: "pedestal",
   ready: true,
 },
-  { key: "beam", name: "คาน", nameEn: "Beam", href: "", ready: false },
-  { key: "column", name: "เสา", nameEn: "Column", href: "", ready: false },
-  { key: "floor", name: "พื้น", nameEn: "Floor", href: "", ready: false },
-  { key: "stair", name: "บันได", nameEn: "Stairs", href: "", ready: false },
-  { key: "machine", name: "เครื่องจักร", nameEn: "Machine", href: "", ready: false },
+  { key: "beam", name: "คาน", nameEn: "Beam", href: "beam", ready: true },
+  { key: "column", name: "เสา", nameEn: "Column", href: "column", ready: true },
+  { key: "floor", name: "พื้น", nameEn: "Floor", href: "floor", ready: true },
+  { key: "stair", name: "บันได", nameEn: "Stairs", href: "stair", ready: true },
+  { key: "machine", name: "เครื่องจักร", nameEn: "Machine", href: "machine", ready: false },
 ];
 
 export default function StructureClient({ projectId }: { projectId: string }) {
@@ -74,7 +74,7 @@ export default function StructureClient({ projectId }: { projectId: string }) {
 
   return (
   <div className="min-h-screen bg-slate-50 flex">
-    <AppSidebar projectId={projectId} projectName={project?.name ?? null} />
+    
     <div className="flex-1 min-w-0">
       <header className="bg-white border-b sticky top-0 z-10">
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">

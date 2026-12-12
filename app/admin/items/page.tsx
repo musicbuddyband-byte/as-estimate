@@ -22,6 +22,8 @@ type MasterItem = {
   default_waste: number | null;
   standard_length?: number | null;
   is_active: boolean;
+  source_standard_id?: string | null;
+  source_standard_name?: string | null; // ใช้แสดงชื่อมาตรฐาน
 };
 
 const CATEGORIES = [
@@ -76,9 +78,11 @@ const emptyForm = {
   short_name: "",
   category: "โครงสร้าง",
   sub_category: "",
-  item_type: "material" as "material" | "labor",
+  is_material: true,
+  is_labor: false,
+  material_price: "",
+  labor_price: "",
   unit: "",
-  unit_price: "",
   unit_weight: "",
   default_waste: "1.00",
   standard_length: "",
@@ -94,13 +98,16 @@ export default function MasterItemsPage() {
   const [formLoading, setFormLoading] = useState(false);
   const [form, setForm] = useState(emptyForm);
   const [filterCategory, setFilterCategory] = useState("ทั้งหมด");
+  const [filterSubCategory, setFilterSubCategory] = useState("ทั้งหมด");
   const [filterType, setFilterType] = useState("ทั้งหมด");
   const [search, setSearch] = useState("");
 
   useEffect(() => {
     const init = async () => {
       const supabase = createClient();
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
         router.push("/login");
         return;
@@ -127,22 +134,60 @@ export default function MasterItemsPage() {
   }, [router]);
 
   const loadItems = async () => {
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from("master_items")
-      .select("*")
-      .order("category")
-      .order("name");
+  const supabase = createClient();
 
-    if (!error) setItems(data || []);
-  };
+  const { data, error } = await supabase
+    .from("master_items")
+    .select("*")
+    .order("category")
+    .order("name");
 
-    const generateCode = async () => {
+  if (error) {
+    console.error(error);
+    return;
+  }
+
+  const rows = data || [];
+
+  // ดึงชื่อมาตรฐานที่ผูกไว้
+  const standardIds = [
+    ...new Set(
+      rows
+        .map((r) => r.source_standard_id)
+        .filter((id): id is string => !!id)
+    ),
+  ];
+
+  let nameMap: Record<string, string> = {};
+
+  if (standardIds.length > 0) {
+    const { data: standards } = await supabase
+      .from("master_standards")
+      .select("id, name")
+      .in("id", standardIds);
+
+    if (standards) {
+      nameMap = Object.fromEntries(standards.map((s) => [s.id, s.name]));
+    }
+  }
+
+  setItems(
+    rows.map((r) => ({
+      ...r,
+      source_standard_name: r.source_standard_id
+        ? nameMap[r.source_standard_id] || null
+        : null,
+    }))
+  );
+};
+
+  const generateCode = async () => {
+    const type = form.is_material ? "material" : "labor";
     const catCode = CATEGORY_CODES[form.category] || "X";
     const subCode = form.sub_category
       ? SUB_CATEGORY_CODES[form.sub_category] || "T"
       : "T";
-    const typeCode = form.item_type === "labor" ? "a2" : "a1";
+    const typeCode = type === "labor" ? "a2" : "a1";
     const prefix = `${catCode}-${subCode}-${typeCode}-`;
 
     const supabase = createClient();
@@ -162,62 +207,131 @@ export default function MasterItemsPage() {
           return isNaN(n) ? 0 : n;
         })
         .filter((n) => n > 0);
-      if (nums.length > 0) {
-        nextNum = Math.max(...nums) + 1;
-      }
+      if (nums.length > 0) nextNum = Math.max(...nums) + 1;
     }
 
     const code = `${prefix}${String(nextNum).padStart(3, "0")}`;
     setForm((prev) => ({ ...prev, code }));
   };
 
+  const generateCodeForType = async (type: "material" | "labor") => {
+    const catCode = CATEGORY_CODES[form.category] || "X";
+    const subCode = form.sub_category
+      ? SUB_CATEGORY_CODES[form.sub_category] || "T"
+      : "T";
+    const typeCode = type === "labor" ? "a2" : "a1";
+    const prefix = `${catCode}-${subCode}-${typeCode}-`;
+
+    const supabase = createClient();
+    const { data } = await supabase
+      .from("master_items")
+      .select("code")
+      .like("code", `${prefix}%`)
+      .order("code", { ascending: false })
+      .limit(50);
+
+    let nextNum = 1;
+    if (data && data.length > 0) {
+      const nums = data
+        .map((row) => {
+          const part = row.code.replace(prefix, "");
+          const n = parseInt(part, 10);
+          return isNaN(n) ? 0 : n;
+        })
+        .filter((n) => n > 0);
+      if (nums.length > 0) nextNum = Math.max(...nums) + 1;
+    }
+
+    return `${prefix}${String(nextNum).padStart(3, "0")}`;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (!form.is_material && !form.is_labor) {
+      alert("กรุณาเลือกประเภทอย่างน้อย 1 อย่าง (วัสดุ หรือ ค่าแรง)");
+      return;
+    }
+
     setFormLoading(true);
     const supabase = createClient();
 
-        const payload = {
-      code: form.code.trim(),
+    const basePayload = {
       name: form.name.trim(),
       short_name: form.short_name.trim() || null,
       category: form.category,
       sub_category: form.sub_category.trim() || null,
-      item_type: form.item_type,
       unit: form.unit.trim(),
-      unit_price: parseFloat(form.unit_price) || 0,
       unit_weight: form.unit_weight ? parseFloat(form.unit_weight) : null,
       default_waste: form.default_waste ? parseFloat(form.default_waste) : 1,
+      standard_length:
+        form.standard_length === "" ? null : parseFloat(form.standard_length),
       updated_at: new Date().toISOString(),
-      standard_length: form.standard_length === "" ? null : parseFloat(form.standard_length),
     };
 
-    if (editingId) {
-      const { error } = await supabase
-        .from("master_items")
-        .update(payload)
-        .eq("id", editingId);
+    try {
+      if (editingId) {
+        const itemType = form.is_material ? "material" : "labor";
+        const price = form.is_material
+          ? parseFloat(form.material_price) || 0
+          : parseFloat(form.labor_price) || 0;
 
-      if (error) {
-        alert("แก้ไขไม่สำเร็จ: " + error.message);
-      } else {
-        await loadItems();
-        resetForm();
-      }
-    } else {
-      const { error } = await supabase.from("master_items").insert(payload);
+        const { error } = await supabase
+          .from("master_items")
+          .update({
+            ...basePayload,
+            code: form.code.trim(),
+            item_type: itemType,
+            unit_price: price,
+          })
+          .eq("id", editingId);
 
-      if (error) {
-        alert("เพิ่มไม่สำเร็จ: " + error.message);
+        if (error) throw error;
       } else {
-        await loadItems();
-        resetForm();
+        const inserts: any[] = [];
+
+        if (form.is_material) {
+          inserts.push({
+            ...basePayload,
+            code: form.code.trim() || (await generateCodeForType("material")),
+            item_type: "material",
+            unit_price: parseFloat(form.material_price) || 0,
+          });
+        }
+
+        if (form.is_labor) {
+          let labCode = form.code.trim();
+          if (form.is_material && labCode) {
+            labCode = labCode.replace("-a1-", "-a2-");
+            if (labCode === form.code.trim()) {
+              labCode = form.code.trim() + "-L";
+            }
+          } else {
+            labCode = labCode || (await generateCodeForType("labor"));
+          }
+
+          inserts.push({
+            ...basePayload,
+            code: labCode,
+            item_type: "labor",
+            unit_price: parseFloat(form.labor_price) || 0,
+          });
+        }
+
+        const { error } = await supabase.from("master_items").insert(inserts);
+        if (error) throw error;
       }
+
+      await loadItems();
+      resetForm();
+    } catch (err: any) {
+      alert("บันทึกไม่สำเร็จ: " + (err?.message || "เกิดข้อผิดพลาด"));
+    } finally {
+      setFormLoading(false);
     }
-
-    setFormLoading(false);
   };
 
-    const startEdit = (item: MasterItem) => {
+  const startEdit = (item: MasterItem) => {
     setEditingId(item.id);
     setForm({
       code: item.code,
@@ -225,22 +339,35 @@ export default function MasterItemsPage() {
       short_name: item.short_name || "",
       category: item.category,
       sub_category: item.sub_category || "",
-      item_type: item.item_type,
+      is_material: item.item_type === "material",
+      is_labor: item.item_type === "labor",
+      material_price:
+        item.item_type === "material" ? String(item.unit_price) : "",
+      labor_price: item.item_type === "labor" ? String(item.unit_price) : "",
       unit: item.unit,
-      unit_price: String(item.unit_price),
       unit_weight: item.unit_weight != null ? String(item.unit_weight) : "",
       default_waste:
         item.default_waste != null ? String(item.default_waste) : "1.00",
-    standard_length: item.standard_length != null ? String(item.standard_length) : "",
-      });
+      standard_length:
+        item.standard_length != null ? String(item.standard_length) : "",
+    });
     setShowForm(true);
+  };
+
+  const resetForm = () => {
+    setForm(emptyForm);
+    setEditingId(null);
+    setShowForm(false);
   };
 
   const toggleActive = async (item: MasterItem) => {
     const supabase = createClient();
     const { error } = await supabase
       .from("master_items")
-      .update({ is_active: !item.is_active, updated_at: new Date().toISOString() })
+      .update({
+        is_active: !item.is_active,
+        updated_at: new Date().toISOString(),
+      })
       .eq("id", item.id);
 
     if (error) {
@@ -250,8 +377,12 @@ export default function MasterItemsPage() {
     }
   };
 
-    const handleDelete = async (item: MasterItem) => {
-    if (!confirm(`ต้องการลบ "${item.name}" จริงหรือไม่?\n\nถ้ารายการนี้ถูกใช้ในมาตรฐานการคำนวณ จะลบไม่ได้`)) {
+  const handleDelete = async (item: MasterItem) => {
+    if (
+      !confirm(
+        `ต้องการลบ "${item.name}" จริงหรือไม่?\n\nถ้ารายการนี้ถูกใช้ในมาตรฐานการคำนวณ จะลบไม่ได้`
+      )
+    ) {
       return;
     }
 
@@ -262,26 +393,78 @@ export default function MasterItemsPage() {
       .eq("id", item.id);
 
     if (error) {
-      alert("ลบไม่สำเร็จ: " + error.message + "\n\nอาจถูกใช้งานอยู่ในมาตรฐานการคำนวณ");
+      alert(
+        "ลบไม่สำเร็จ: " +
+          error.message +
+          "\n\nอาจถูกใช้งานอยู่ในมาตรฐานการคำนวณ"
+      );
     } else {
       await loadItems();
     }
   };
 
-  const resetForm = () => {
-    setForm(emptyForm);
-    setEditingId(null);
-    setShowForm(false);
-  };
+  const updateFromStandard = async (item: MasterItem) => {
+  if (!item.source_standard_id) {
+    alert("รายการนี้ไม่ได้มาจากมาตรฐาน");
+    return;
+  }
+
+  if (!confirm(`อัปเดตราคาของ "${item.name}" จากมาตรฐานต้นทาง?`)) return;
+
+  const supabase = createClient();
+
+  const { data: std, error: stdError } = await supabase
+    .from("master_standards")
+    .select("material_unit_price, labor_unit_price, name, input_unit")
+    .eq("id", item.source_standard_id)
+    .single();
+
+  if (stdError || !std) {
+    alert("โหลดมาตรฐานไม่สำเร็จ: " + (stdError?.message || "ไม่พบข้อมูล"));
+    return;
+  }
+
+  const newPrice =
+    item.item_type === "material"
+      ? Number(std.material_unit_price) || 0
+      : Number(std.labor_unit_price) || 0;
+
+  const { error } = await supabase
+    .from("master_items")
+    .update({
+      unit_price: newPrice,
+      unit: std.input_unit || item.unit,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", item.id);
+
+  if (error) {
+    alert("อัปเดตไม่สำเร็จ: " + error.message);
+  } else {
+    await loadItems();
+    alert(
+      `อัปเดตแล้ว\nราคาใหม่: ${newPrice.toLocaleString("th-TH", {
+        minimumFractionDigits: 2,
+      })} บาท`
+    );
+  }
+};
 
   const filtered = items.filter((item) => {
-    if (filterCategory !== "ทั้งหมด" && item.category !== filterCategory) return false;
+    if (filterCategory !== "ทั้งหมด" && item.category !== filterCategory)
+      return false;
+    if (
+      filterSubCategory !== "ทั้งหมด" &&
+      item.sub_category !== filterSubCategory
+    )
+      return false;
     if (filterType !== "ทั้งหมด" && item.item_type !== filterType) return false;
     if (search) {
       const q = search.toLowerCase();
       return (
         item.name.toLowerCase().includes(q) ||
-        item.code.toLowerCase().includes(q)
+        item.code.toLowerCase().includes(q) ||
+        (item.short_name || "").toLowerCase().includes(q)
       );
     }
     return true;
@@ -317,7 +500,9 @@ export default function MasterItemsPage() {
       <header className="bg-white border-b sticky top-0 z-10">
         <div className="max-w-5xl mx-auto px-4 py-3 flex justify-between items-center">
           <div>
-            <h1 className="text-lg font-semibold text-slate-800">Master รายการวัสดุ/ค่าแรง</h1>
+            <h1 className="text-lg font-semibold text-slate-800">
+              Master รายการวัสดุ/ค่าแรง
+            </h1>
             <p className="text-xs text-slate-400">จัดการรายการกลางทั้งระบบ</p>
           </div>
           <div className="flex gap-2">
@@ -335,7 +520,11 @@ export default function MasterItemsPage() {
             >
               {showForm && !editingId ? "ปิดฟอร์ม" : "+ เพิ่มรายการ"}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => router.push("/admin")}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => router.push("/admin")}
+            >
               ← กลับ
             </Button>
           </div>
@@ -356,13 +545,15 @@ export default function MasterItemsPage() {
             <CardContent>
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div className="grid gap-4 sm:grid-cols-2">
-                                   <div className="space-y-2">
+                  <div className="space-y-2">
                     <Label>รหัส *</Label>
                     <div className="flex gap-2">
                       <Input
                         required
                         value={form.code}
-                        onChange={(e) => setForm({ ...form, code: e.target.value })}
+                        onChange={(e) =>
+                          setForm({ ...form, code: e.target.value })
+                        }
                         placeholder="S-M-a1-001"
                       />
                       <Button
@@ -378,86 +569,176 @@ export default function MasterItemsPage() {
                       เลือกหมวด + หมวดย่อย + ประเภท แล้วกดสร้างรหัส
                     </p>
                   </div>
-                                    <div className="space-y-2">
+
+                  <div className="space-y-2">
                     <Label>ชื่อรายการ *</Label>
                     <Input
                       required
                       value={form.name}
-                      onChange={(e) => setForm({ ...form, name: e.target.value })}
+                      onChange={(e) =>
+                        setForm({ ...form, name: e.target.value })
+                      }
                       placeholder="เหล็กเส้นกลม EAF SR24 RB6 2.22กก. / เส้น"
                     />
                   </div>
+
                   <div className="space-y-2">
                     <Label>ชื่อย่อ</Label>
                     <Input
                       value={form.short_name}
-                      onChange={(e) => setForm({ ...form, short_name: e.target.value })}
+                      onChange={(e) =>
+                        setForm({ ...form, short_name: e.target.value })
+                      }
                       placeholder="RB6"
                     />
-                    <p className="text-xs text-slate-400">ใช้ในหน้าคำนวณโครงสร้าง</p>
+                    <p className="text-xs text-slate-400">
+                      ใช้ในหน้าคำนวณโครงสร้าง
+                    </p>
                   </div>
+
                   <div className="space-y-2">
                     <Label>หมวด *</Label>
                     <select
                       className="w-full border rounded-md h-9 px-3 text-sm"
                       value={form.category}
-                      onChange={(e) => setForm({ ...form, category: e.target.value })}
+                      onChange={(e) =>
+                        setForm({ ...form, category: e.target.value })
+                      }
                     >
                       {CATEGORIES.map((c) => (
-                        <option key={c} value={c}>{c}</option>
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
                       ))}
                     </select>
                   </div>
+
                   <div className="space-y-2">
                     <Label>หมวดย่อย</Label>
                     <select
                       className="w-full border rounded-md h-9 px-3 text-sm"
                       value={form.sub_category}
-                      onChange={(e) => setForm({ ...form, sub_category: e.target.value })}
+                      onChange={(e) =>
+                        setForm({ ...form, sub_category: e.target.value })
+                      }
                     >
                       <option value="">-- เลือก --</option>
                       {SUB_CATEGORIES.map((s) => (
-                        <option key={s} value={s}>{s}</option>
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
                       ))}
                     </select>
                   </div>
-                                    <div className="space-y-2">
+
+                  <div className="space-y-2 sm:col-span-2">
                     <Label>ประเภท *</Label>
-                    <select
-                      className="w-full border rounded-md h-9 px-3 text-sm"
-                      value={form.item_type}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          item_type: e.target.value as "material" | "labor",
-                        })
-                      }
-                    >
-                      <option value="material">วัสดุ</option>
-                      <option value="labor">ค่าแรง</option>
-                    </select>
+                    <div className="flex gap-6">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={form.is_material}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              is_material: e.target.checked,
+                              material_price: e.target.checked
+                                ? form.material_price
+                                : "",
+                            })
+                          }
+                          className="w-4 h-4"
+                        />
+                        <span>วัสดุ</span>
+                      </label>
+
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={form.is_labor}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              is_labor: e.target.checked,
+                              labor_price: e.target.checked
+                                ? form.labor_price
+                                : "",
+                            })
+                          }
+                          className="w-4 h-4"
+                        />
+                        <span>ค่าแรง</span>
+                      </label>
+                    </div>
+                    {!form.is_material && !form.is_labor && (
+                      <p className="text-xs text-red-500">
+                        กรุณาเลือกอย่างน้อย 1 ประเภท
+                      </p>
+                    )}
                   </div>
+
+                  <div className="space-y-2">
+                    <Label>
+                      ราคาวัสดุต่อหน่วย {form.is_material && "*"}
+                    </Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      disabled={!form.is_material}
+                      required={form.is_material}
+                      value={form.material_price}
+                      onChange={(e) =>
+                        setForm({ ...form, material_price: e.target.value })
+                      }
+                      placeholder={
+                        form.is_material ? "0.00" : "ติ๊กวัสดุก่อน"
+                      }
+                      className={
+                        !form.is_material
+                          ? "opacity-50 bg-slate-100 cursor-not-allowed"
+                          : ""
+                      }
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>
+                      ราคาค่าแรงต่อหน่วย {form.is_labor && "*"}
+                    </Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      disabled={!form.is_labor}
+                      required={form.is_labor}
+                      value={form.labor_price}
+                      onChange={(e) =>
+                        setForm({ ...form, labor_price: e.target.value })
+                      }
+                      placeholder={
+                        form.is_labor ? "0.00" : "ติ๊กค่าแรงก่อน"
+                      }
+                      className={
+                        !form.is_labor
+                          ? "opacity-50 bg-slate-100 cursor-not-allowed"
+                          : ""
+                      }
+                    />
+                  </div>
+
                   <div className="space-y-2">
                     <Label>หน่วย *</Label>
                     <Input
                       required
                       value={form.unit}
-                      onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                      onChange={(e) =>
+                        setForm({ ...form, unit: e.target.value })
+                      }
                       placeholder="ก้อน / ตร.ม. / ลบ.ม."
                     />
                   </div>
-                                    <div className="space-y-2">
-                    <Label>ราคาต่อหน่วย *</Label>
-                    <Input
-                      required
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={form.unit_price}
-                      onChange={(e) => setForm({ ...form, unit_price: e.target.value })}
-                      placeholder="0.00"
-                    />
-                  </div>
+
                   <div className="space-y-2">
                     <Label>น้ำหนักต่อหน่วย (กก. / ม.)</Label>
                     <Input
@@ -465,26 +746,32 @@ export default function MasterItemsPage() {
                       step="0.0001"
                       min="0"
                       value={form.unit_weight}
-                      onChange={(e) => setForm({ ...form, unit_weight: e.target.value })}
+                      onChange={(e) =>
+                        setForm({ ...form, unit_weight: e.target.value })
+                      }
                       placeholder="2.22"
                     />
-                    <p className="text-xs text-slate-400">ใช้แปลง เส้น ↔ กก. เช่น เหล็ก</p>
+                    <p className="text-xs text-slate-400">
+                      ใช้แปลง เส้น ↔ กก. เช่น เหล็ก
+                    </p>
                   </div>
+
                   <div className="space-y-2">
-  <Label>ยาวมาตรฐาน 1 เส้น (ม.)</Label>
-  <Input
-    type="number"
-    step="0.01"
-    placeholder="เช่น 10 หรือ 12"
-    value={form.standard_length}
-    onChange={(e) =>
-      setForm({ ...form, standard_length: e.target.value })
-    }
-  />
-  <p className="text-xs text-slate-400">
-    ใช้แปลง กก. → เส้น ร่วมกับน้ำหนัก กก./ม.
-  </p>
-</div>
+                    <Label>ยาวมาตรฐาน 1 เส้น (ม.)</Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      placeholder="เช่น 10 หรือ 12"
+                      value={form.standard_length}
+                      onChange={(e) =>
+                        setForm({ ...form, standard_length: e.target.value })
+                      }
+                    />
+                    <p className="text-xs text-slate-400">
+                      ใช้แปลง กก. → เส้น ร่วมกับน้ำหนัก กก./ม.
+                    </p>
+                  </div>
+
                   <div className="space-y-2">
                     <Label>ตัวคูณเผื่อเริ่มต้น</Label>
                     <Input
@@ -492,16 +779,24 @@ export default function MasterItemsPage() {
                       step="0.01"
                       min="0"
                       value={form.default_waste}
-                      onChange={(e) => setForm({ ...form, default_waste: e.target.value })}
+                      onChange={(e) =>
+                        setForm({ ...form, default_waste: e.target.value })
+                      }
                       placeholder="1.05"
                     />
-                    <p className="text-xs text-slate-400">เช่น 1.05 = เผื่อ 5% (แก้ในโปรเจกต์ได้ภายหลัง)</p>
+                    <p className="text-xs text-slate-400">
+                      เช่น 1.05 = เผื่อ 5% (แก้ในโปรเจกต์ได้ภายหลัง)
+                    </p>
                   </div>
-
                 </div>
+
                 <div className="flex gap-2">
                   <Button type="submit" disabled={formLoading}>
-                    {formLoading ? "กำลังบันทึก..." : editingId ? "บันทึกการแก้ไข" : "เพิ่มรายการ"}
+                    {formLoading
+                      ? "กำลังบันทึก..."
+                      : editingId
+                      ? "บันทึกการแก้ไข"
+                      : "เพิ่มรายการ"}
                   </Button>
                   {editingId && (
                     <Button type="button" variant="outline" onClick={resetForm}>
@@ -515,7 +810,7 @@ export default function MasterItemsPage() {
         )}
 
         {/* ตัวกรอง */}
-        <div className="flex flex-col sm:flex-row gap-3">
+        <div className="flex flex-col sm:flex-row gap-3 flex-wrap">
           <Input
             placeholder="ค้นหาชื่อหรือรหัส..."
             value={search}
@@ -525,13 +820,32 @@ export default function MasterItemsPage() {
           <select
             className="border rounded-md h-9 px-3 text-sm"
             value={filterCategory}
-            onChange={(e) => setFilterCategory(e.target.value)}
+            onChange={(e) => {
+              setFilterCategory(e.target.value);
+              setFilterSubCategory("ทั้งหมด");
+            }}
           >
             <option value="ทั้งหมด">ทุกหมวด</option>
             {CATEGORIES.map((c) => (
-              <option key={c} value={c}>{c}</option>
+              <option key={c} value={c}>
+                {c}
+              </option>
             ))}
           </select>
+
+          <select
+            className="border rounded-md h-9 px-3 text-sm"
+            value={filterSubCategory}
+            onChange={(e) => setFilterSubCategory(e.target.value)}
+          >
+            <option value="ทั้งหมด">ทุกหมวดย่อย</option>
+            {SUB_CATEGORIES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+
           <select
             className="border rounded-md h-9 px-3 text-sm"
             value={filterType}
@@ -545,15 +859,21 @@ export default function MasterItemsPage() {
 
         <p className="text-sm text-slate-500">พบ {filtered.length} รายการ</p>
 
-        {/* มือถือ: การ์ด */}
+        {/* มือถือ */}
         <div className="space-y-3 md:hidden">
           {filtered.map((item) => (
             <Card key={item.id} className={!item.is_active ? "opacity-50" : ""}>
               <CardContent className="pt-4 space-y-2">
                 <div className="flex justify-between items-start">
                   <div>
-                    <p className="font-medium">{item.name}</p>
-                    <p className="text-xs text-slate-400">{item.code}</p>
+                   <p className="font-medium">{item.name}</p>
+<p className="text-xs text-slate-400">{item.code}</p>
+{item.source_standard_id && (
+  <p className="text-xs text-blue-600 mt-0.5">
+    จากมาตรฐาน
+    {item.source_standard_name ? `: ${item.source_standard_name}` : ""}
+  </p>
+)}
                   </div>
                   <span
                     className={`text-xs px-2 py-0.5 rounded-full ${
@@ -567,7 +887,8 @@ export default function MasterItemsPage() {
                 </div>
                 <div className="text-sm text-slate-600">
                   {item.category}
-                  {item.sub_category ? ` / ${item.sub_category}` : ""} · {item.unit}
+                  {item.sub_category ? ` / ${item.sub_category}` : ""} ·{" "}
+                  {item.unit}
                 </div>
                 <div className="font-medium">
                   {Number(item.unit_price).toLocaleString("th-TH", {
@@ -576,10 +897,24 @@ export default function MasterItemsPage() {
                   บาท
                 </div>
                 <div className="flex gap-2 pt-1">
-                  <Button size="sm" variant="outline" onClick={() => startEdit(item)}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => startEdit(item)}
+                  >
                     แก้ไข
                   </Button>
-                                    <Button
+                  {item.source_standard_id && (
+  <Button
+    size="sm"
+    variant="outline"
+    className="text-blue-600 hover:bg-blue-50"
+    onClick={() => updateFromStandard(item)}
+  >
+    อัปเดตจากมาตรฐาน
+  </Button>
+)}
+                  <Button
                     size="sm"
                     variant="outline"
                     onClick={() => toggleActive(item)}
@@ -600,34 +935,66 @@ export default function MasterItemsPage() {
           ))}
         </div>
 
-        {/* คอม: ตาราง */}
+        {/* ตาราง Desktop */}
         <div className="hidden md:block">
           <Card>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b bg-slate-50">
-                    <th className="text-left px-4 py-3 font-medium text-slate-600">รหัส</th>
-                    <th className="text-left px-4 py-3 font-medium text-slate-600">ชื่อ</th>
-                    <th className="text-left px-4 py-3 font-medium text-slate-600">หมวด</th>
-                    <th className="text-left px-4 py-3 font-medium text-slate-600">ประเภท</th>
-                    <th className="text-left px-4 py-3 font-medium text-slate-600">หน่วย</th>
-                    <th className="text-right px-4 py-3 font-medium text-slate-600">ราคา</th>
-                    <th className="text-left px-4 py-3 font-medium text-slate-600">จัดการ</th>
+                    <th className="text-left px-4 py-3 font-medium text-slate-600">
+                      รหัส
+                    </th>
+                    <th className="text-left px-4 py-3 font-medium text-slate-600">
+                      ชื่อ
+                    </th>
+                    <th className="text-left px-4 py-3 font-medium text-slate-600">
+                      หมวด
+                    </th>
+                    <th className="text-left px-4 py-3 font-medium text-slate-600">
+                      ประเภท
+                    </th>
+                    <th className="text-left px-4 py-3 font-medium text-slate-600">
+                      หน่วย
+                    </th>
+                    <th className="text-right px-4 py-3 font-medium text-slate-600">
+                      ราคาวัสดุ
+                    </th>
+                    <th className="text-right px-4 py-3 font-medium text-slate-600">
+                      ราคาค่าแรง
+                    </th>
+                    <th className="text-left px-4 py-3 font-medium text-slate-600">
+                      จัดการ
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {filtered.map((item) => (
                     <tr
                       key={item.id}
-                      className={`border-b hover:bg-slate-50 ${!item.is_active ? "opacity-50" : ""}`}
+                      className={`border-b hover:bg-slate-50 ${
+                        !item.is_active ? "opacity-50" : ""
+                      }`}
                     >
-                      <td className="px-4 py-3 font-mono text-xs">{item.code}</td>
-                      <td className="px-4 py-3">{item.name}</td>
+                      <td className="px-4 py-3 font-mono text-xs">
+                        {item.code}
+                      </td>
+                      <td className="px-4 py-3">
+  <div>{item.name}</div>
+  {item.source_standard_id && (
+    <div className="text-xs text-blue-600 mt-0.5">
+      จากมาตรฐาน
+      {item.source_standard_name ? `: ${item.source_standard_name}` : ""}
+    </div>
+  )}
+</td>
                       <td className="px-4 py-3">
                         {item.category}
                         {item.sub_category ? (
-                          <span className="text-slate-400"> / {item.sub_category}</span>
+                          <span className="text-slate-400">
+                            {" "}
+                            / {item.sub_category}
+                          </span>
                         ) : null}
                       </td>
                       <td className="px-4 py-3">
@@ -643,31 +1010,46 @@ export default function MasterItemsPage() {
                       </td>
                       <td className="px-4 py-3">{item.unit}</td>
                       <td className="px-4 py-3 text-right">
-                        {Number(item.unit_price).toLocaleString("th-TH", {
-                          minimumFractionDigits: 2,
-                        })}
+                        {item.item_type === "material"
+                          ? Number(item.unit_price).toLocaleString("th-TH", {
+                              minimumFractionDigits: 2,
+                            })
+                          : "-"}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {item.item_type === "labor"
+                          ? Number(item.unit_price).toLocaleString("th-TH", {
+                              minimumFractionDigits: 2,
+                            })
+                          : "-"}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="flex gap-2">
-                          <Button size="sm" variant="outline" onClick={() => startEdit(item)}>
-                            แก้ไข
-                          </Button>
-                                                    <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => toggleActive(item)}
-                          >
-                            {item.is_active ? "ปิด" : "เปิด"}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="text-red-600 hover:bg-red-50"
-                            onClick={() => handleDelete(item)}
-                          >
-                            ลบ
-                          </Button>
-                        </div>
+                        <div className="flex flex-wrap gap-2">
+  <Button size="sm" variant="outline" onClick={() => startEdit(item)}>
+    แก้ไข
+  </Button>
+  {item.source_standard_id && (
+    <Button
+      size="sm"
+      variant="outline"
+      className="text-blue-600 hover:bg-blue-50"
+      onClick={() => updateFromStandard(item)}
+    >
+      อัปเดตจากมาตรฐาน
+    </Button>
+  )}
+  <Button size="sm" variant="outline" onClick={() => toggleActive(item)}>
+    {item.is_active ? "ปิด" : "เปิด"}
+  </Button>
+  <Button
+    size="sm"
+    variant="outline"
+    className="text-red-600 hover:bg-red-50"
+    onClick={() => handleDelete(item)}
+  >
+    ลบ
+  </Button>
+</div>
                       </td>
                     </tr>
                   ))}

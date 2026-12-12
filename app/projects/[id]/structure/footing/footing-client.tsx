@@ -7,7 +7,7 @@
    - FootingPreview (วาดภาพ)
    - ฟังก์ชันรูปดัดเหล็ก
    ========================================================= */
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
@@ -15,7 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import AppSidebar from "@/components/AppSidebar";
+
+import { filterMaster } from "@/lib/masterFilter";
 import { FootingPreview, FOOTING_PRESETS, type FootingPreset } from "@/components/FootingPreview";
 import {
   FOOTING_BAR_SHAPES,
@@ -505,6 +506,7 @@ export default function FootingClient({ projectId }: { projectId: string }) {
   const [hoverRebar, setHoverRebar] = useState<string | null>(null);
   const [footingType, setFootingType] = useState<"pile" | "normal">("pile");
   const [preset, setPreset] = useState<FootingPreset>("pile-u2");
+    const [cloneFromName, setCloneFromName] = useState<string | null>(null);
 
   const handleFootingTypeChange = (value: "pile" | "normal") => {
   setFootingType(value);
@@ -1082,16 +1084,35 @@ if (savedPreset) {
       };
     });
 
-    setForm(next);
+      setForm(next);
     setSelectedId(elementId);
+    setCloneFromName(null);
   };
 
-  const handleNew = () => {
-  setSelectedId(null);
-  setForm(emptyForm());
-  setFootingType("pile");
-  setPreset("pile-u2");
-};
+    const handleClone = async (elementId: string) => {
+    const el = elements.find((e) => e.id === elementId);
+    const src = String(el?.name || "").trim();
+
+    await loadElementDetail(elementId);
+
+    // loadElementDetail ตั้ง selectedId + เคลียร์ cloneFromName แล้ว
+    // ตั้งใหม่เพื่อเข้าโหมดสร้างสำเนา
+    setSelectedId(null);
+    setCloneFromName(src || null);
+    setForm((prev) => ({
+      ...prev,
+      name: src ? `${src} (สำเนา)` : "",
+    }));
+    setTab("add");
+  };
+
+   const handleNew = () => {
+    setSelectedId(null);
+    setCloneFromName(null);
+    setForm(emptyForm());
+    setFootingType("pile");
+    setPreset("pile-u2");
+  };
 
   /* =========================================================
    handleSave
@@ -1101,8 +1122,27 @@ if (savedPreset) {
    3) project_footing_rebar      = เหล็ก A–E ทีละแถว
    ========================================================= */
 const handleSave = async () => {
-  if (!form.name.trim()) {
+  const name = form.name.trim();
+
+  if (!name) {
     alert("กรุณาใส่ชื่อฐานราก");
+    return;
+  }
+
+  if (cloneFromName && name === cloneFromName) {
+    alert(
+      `ชื่อ「${name}」ซ้ำกับต้นฉบับที่โคลน — เปลี่ยนชื่อก่อนบันทึก (เช่น F2)`
+    );
+    return;
+  }
+
+  const dup = elements.find(
+    (x) =>
+      x.id !== selectedId &&
+      String(x.name || "").trim().toLowerCase() === name.toLowerCase()
+  );
+  if (dup) {
+    alert(`ชื่อ「${name}」มีอยู่แล้วในโปรเจกต์ — ใช้ชื่ออื่น`);
     return;
   }
 
@@ -1279,8 +1319,9 @@ if (rebarPayload.length > 0) {
     /* -------------------------------------------
        D) รีเฟรชรายการซ้ายมือ + เลือกชิ้นที่เพิ่งบันทึก
        ------------------------------------------- */
-    await loadElements();
+        await loadElements();
     setSelectedId(elementId);
+    setCloneFromName(null);
     alert("บันทึกสำเร็จ");
   } catch (err: any) {
     alert("เกิดข้อผิดพลาด: " + (err?.message || String(err)));
@@ -1289,27 +1330,86 @@ if (rebarPayload.length > 0) {
   }
 };
 
+
+
   const handleDelete = async () => {
-    if (!selectedId) return;
-    if (!confirm("ลบชิ้นงานนี้?")) return;
+  if (!selectedId || !confirm("ลบฐานรากนี้?")) return;
 
-    const supabase = createClient();
-    const { error } = await supabase
-      .from("project_structure_elements")
-      .delete()
-      .eq("id", selectedId);
+  const supabase = createClient();
 
-    if (error) {
-      alert("ลบไม่สำเร็จ: " + error.message);
-      return;
-    }
+  // 1. ลบผลคำนวณ
+  await supabase
+    .from("project_footing_results")
+    .delete()
+    .eq("element_id", selectedId);
 
-    setSelectedId(null);
-    setForm(emptyForm());
-    await loadElements();
-  };
+  // 2. ลบเหล็ก
+  await supabase
+    .from("project_footing_rebar")
+    .delete()
+    .eq("element_id", selectedId);
 
+  // 3. ลบ input
+  await supabase
+    .from("project_footing_inputs")
+    .delete()
+    .eq("element_id", selectedId);
 
+  // 4. ลบจาก BOQ (สำคัญ)
+  // ถ้าตาราง project_boq_entries มีคอลัมน์ element_id
+  await supabase
+    .from("project_boq_entries")
+    .delete()
+    .eq("element_id", selectedId);
+
+  // 5. ลบชิ้นงานหลัก
+  const { error } = await supabase
+    .from("project_structure_elements")
+    .delete()
+    .eq("id", selectedId);
+
+  if (error) {
+    alert("ลบไม่สำเร็จ: " + error.message);
+    return;
+  }
+
+  setSelectedId(null);
+  setForm(emptyForm());
+  await loadElements();
+  alert("ลบสำเร็จ");
+};
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+      const isTyping =
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        (e.target as HTMLElement)?.isContentEditable;
+
+      // Ctrl+S / Cmd+S → บันทึก (แท็บ Add เท่านั้น)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (tab === "add" && !saving) {
+          void handleSave();
+        }
+        return;
+      }
+
+      // Delete → ลบชิ้นงาน (ไม่ตอนกำลังพิมพ์ในช่อง)
+      if (e.key === "Delete" && !isTyping) {
+        if (tab === "add" && selectedId && !saving) {
+          e.preventDefault();
+          void handleDelete();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tab, saving, selectedId, form]); // form ถ้า handleSave อ่าน form จาก closure
+  
 function calcRebarLength(
   positionCode: string,
   barShape: string,
@@ -1482,20 +1582,163 @@ function calcRebarLength(
     return qtyKg / (uw * stdLen);
   };
 
-    const materialOptions = filterItems("material").map((i) => ({
-    id: i.id,
-    label: itemLabel(i),
-  }));
-  const laborOptions = filterItems("labor").map((i) => ({
-    id: i.id,
-    label: itemLabel(i),
-  }));
+      const toOpts = (list: MasterItem[]) =>
+    list.map((i) => ({ id: i.id, label: itemLabel(i) }));
+
+  const allMat = filterItems("material");
+  const allLab = filterItems("labor");
+
+  // กรองตามกลุ่ม — ปรับ keywords ให้ตรง Master จริงได้
+  const optsConcreteMat = toOpts(
+    filterMaster(items, "material", ["คอนกรีต"])
+  );
+  const optsConcreteLab = toOpts(
+    filterMaster(items, "labor", ["คอนกรีต"])
+  );
+
+  const optsLeanMat = toOpts(
+    filterMaster(items, "material", ["คอนกรีต"])
+  );
+  const optsLeanLab = toOpts(
+    filterMaster(items, "labor", ["คอนกรีต"])
+  );
+
+  const optsPileMat = toOpts(
+    filterMaster(items, "material", ["เสาเข็ม"])
+  );
+  const optsPileLab = toOpts(
+    filterMaster(items, "labor", ["เสาเข็ม"])
+  );
+
+  const optsSandMat = toOpts(
+    filterMaster(items, "material", ["งานดินและปรับระดับ"])
+  );
+
+  const optsFormMat = toOpts(
+    filterMaster(items, "material", ["ไม้แบบ"])
+  );
+  const optsFormLab = toOpts(
+    filterMaster(items, "labor", ["ไม้แบบ"])
+  );
+
+  const optsNailMat = toOpts(
+    filterMaster(items, "material", ["ลวด,ตะปู"])
+  );
+  const optsWireMat = toOpts(
+    filterMaster(items, "material", ["ลวด,ตะปู"])
+  );
+
+  const optsPropMat = toOpts(
+    filterMaster(items, "material", ["ไม้แบบ"])
+  );
+  const optsKeraMat = toOpts(
+    filterMaster(items, "material", ["ไม้แบบ"])
+  );
+
+  const optsExcavateLab = toOpts(
+    filterMaster(items, "labor", ["งานดินและปรับระดับ"])
+  );
+  const optsBackfillLab = toOpts(
+    filterMaster(items, "labor", ["งานดินและปรับระดับ"])
+  );
+
+  const optsRebarMat = toOpts(
+    filterMaster(items, "material", ["เหล็กเส้น"])
+  );
+  const optsRebarLab = toOpts(
+    filterMaster(items, "labor", ["เหล็กเส้น"])
+  );
+
+  // fallback ถ้ากรองแล้วว่าง
+  const withFb = (list: { id: string; label: string }[], all: MasterItem[]) =>
+    list.length > 0 ? list : toOpts(all);
+
+  const materialOptions = toOpts(allMat); // ถ้าจุดไหนยังใช้รวม
+  const laborOptions = toOpts(allLab);
 
   const visibleReport = reportRows.filter((r) => {
     const qty = reportWaste ? r.quantity_with_waste : r.quantity_raw;
     const amt = reportWaste ? r.amount_with_waste : r.amount_raw;
     return Math.abs(qty) > 0.00005 || Math.abs(amt) > 0.005;
   });
+
+    const checkGrouped = (() => {
+    const order = [
+      "concrete",
+      "concrete_labor",
+      "lean",
+      "lean_labor",
+      "pile",
+      "pile_labor",
+      "sand",
+      "excavate",
+      "backfill",
+      "formwork",
+      "formwork_labor",
+      "nail",
+      "prop",
+      "kera",
+      "rebar",
+      "wire",
+      "rebar_labor",
+    ];
+
+    const labelOf = (key: string) => {
+      if (key === "rebar") return "เหล็กเส้น";
+      const map: Record<string, string> = {
+        concrete: "คอนกรีต",
+        concrete_labor: "คอนกรีต (ค่าแรง)",
+        lean: "Lean",
+        lean_labor: "Lean (ค่าแรง)",
+        pile: "เสาเข็ม",
+        pile_labor: "เสาเข็ม (ค่าแรง)",
+        sand: "ทราย",
+        excavate: "ขุดดิน",
+        backfill: "ถมดินกลับ",
+        formwork: "ไม้แบบ",
+        formwork_labor: "ไม้แบบ (ค่าแรง)",
+        nail: "ตะปู",
+        prop: "ค้ำยัน",
+        kera: "เคร่า",
+        wire: "ลวด",
+        rebar_labor: "งานผูกเหล็กเส้น",
+      };
+      return map[key] || key;
+    };
+
+    const groups: { label: string; rows: ResultRow[] }[] = [];
+    const used = new Set<string>();
+
+    for (const key of order) {
+      let rows: ResultRow[];
+      if (key === "rebar") {
+        // เฉพาะ rebar_A / rebar_B ... ไม่รวม rebar_labor
+        rows = results.filter((r) => {
+          const s = r.source || "";
+          return s.startsWith("rebar_") && s !== "rebar_labor";
+        });
+      } else {
+        rows = results.filter((r) => r.source === key);
+      }
+
+      // ข้ามแถวที่จัดกลุ่มไปแล้ว
+      rows = rows.filter(
+        (r) => !used.has(`${r.source}|${r.item_name}|${r.sort_order}`)
+      );
+      if (rows.length === 0) continue;
+
+      rows.forEach((r) =>
+        used.add(`${r.source}|${r.item_name}|${r.sort_order}`)
+      );
+      groups.push({ label: labelOf(key), rows });
+    }
+
+    const rest = results.filter(
+      (r) => !used.has(`${r.source}|${r.item_name}|${r.sort_order}`)
+    );
+    if (rest.length) groups.push({ label: "อื่นๆ", rows: rest });
+    return groups;
+  })();
 
   const totalMaterial = visibleReport
     .filter((r) => r.item_type === "material")
@@ -1519,7 +1762,7 @@ function calcRebarLength(
 
   return (
        <div className="min-h-screen bg-slate-50 flex">
-      <AppSidebar projectId={projectId} projectName={project?.name ?? null} />
+      
       <div className="flex-1 min-w-0">
       <header className="bg-white border-b sticky top-0 z-10">
         <div className="max-w-7xl mx-auto px-4 py-3 space-y-3">
@@ -1560,27 +1803,48 @@ function calcRebarLength(
         <CardTitle className="text-base">ชิ้นงาน</CardTitle>
         <CardDescription>{elements.length} รายการ</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-2">
-        <Button size="sm" className="w-full" onClick={handleNew}>
-          + เพิ่มฐานราก
-        </Button>
-        <div className="space-y-1 max-h-[420px] overflow-y-auto">
+            <CardContent className="space-y-2">
+        <div className="flex gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="flex-1"
+            disabled={!selectedId}
+            onClick={() => {
+              if (!selectedId) return;
+              void handleClone(selectedId);
+            }}
+          >
+            สร้างซ้ำ
+          </Button>
+          <Button size="sm" className="flex-1" onClick={handleNew}>
+            + เพิ่มฐานราก
+          </Button>
+        </div>
+
+        {cloneFromName && (
+          <p className="rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-800">
+            กำลังสร้างสำเนาจาก「{cloneFromName}」— เปลี่ยนชื่อแล้วกดบันทึก
+          </p>
+        )}
+
+        <div className="max-h-[420px] space-y-1 overflow-y-auto">
           {elements.map((el) => (
             <button
               key={el.id}
               type="button"
               onClick={() => loadElementDetail(el.id)}
-              className={`w-full text-left text-sm px-3 py-2 rounded-md border ${
+              className={`w-full rounded-md border px-3 py-2 text-left text-sm ${
                 selectedId === el.id
-                  ? "bg-blue-200 border-blue-500 text-slate-800"
-                  : "bg-white hover:bg-slate-50 text-slate-700"
+                  ? "border-blue-300 bg-blue-50"
+                  : "bg-white"
               }`}
             >
               {el.name}
             </button>
           ))}
           {elements.length === 0 && (
-            <p className="text-xs text-slate-400 text-center py-4">
+            <p className="py-4 text-center text-xs text-slate-400">
               ยังไม่มีชิ้นงาน
             </p>
           )}
@@ -1714,7 +1978,7 @@ function calcRebarLength(
           <div className="space-y-1">
             <Label>คอนกรีตโครงสร้าง</Label>
             <MasterSelect
-              items={materialOptions}
+              items={optsConcreteMat}
               value={form.concrete_item_id}
               onChange={(id) => setForm({ ...form, concrete_item_id: id })}
               placeholder="-- เลือกคอนกรีต --"
@@ -1723,7 +1987,7 @@ function calcRebarLength(
           <div className="space-y-1">
             <Label>ค่าแรงคอนกรีตโครงสร้าง</Label>
             <MasterSelect
-              items={laborOptions}
+              items={optsConcreteLab}
               value={form.concrete_labor_item_id}
               onChange={(id) =>
                 setForm({ ...form, concrete_labor_item_id: id })
@@ -1746,13 +2010,13 @@ function calcRebarLength(
             {form.use_lean && (
               <div className="grid gap-2 sm:grid-cols-2">
                 <MasterSelect
-                  items={materialOptions}
+                  items={optsLeanMat}
                   value={form.lean_item_id}
                   onChange={(id) => setForm({ ...form, lean_item_id: id })}
                   placeholder="-- ชนิด Lean --"
                 />
                 <MasterSelect
-                  items={laborOptions}
+                  items={optsLeanLab}
                   value={form.lean_labor_item_id}
                   onChange={(id) =>
                     setForm({ ...form, lean_labor_item_id: id })
@@ -1786,13 +2050,13 @@ function calcRebarLength(
             {form.use_pile && (
               <div className="grid gap-2 sm:grid-cols-2">
                 <MasterSelect
-                  items={materialOptions}
+                  items={optsPileMat}
                   value={form.pile_item_id}
                   onChange={(id) => setForm({ ...form, pile_item_id: id })}
                   placeholder="-- ชนิดเสาเข็ม --"
                 />
                 <MasterSelect
-                  items={laborOptions}
+                  items={optsPileLab}
                   value={form.pile_labor_item_id}
                   onChange={(id) =>
                     setForm({ ...form, pile_labor_item_id: id })
@@ -1826,7 +2090,7 @@ function calcRebarLength(
             {form.use_sand && (
               <div className="grid gap-2 sm:grid-cols-2">
                 <MasterSelect
-                  items={materialOptions}
+                  items={optsSandMat}
                   value={form.sand_item_id}
                   onChange={(id) => setForm({ ...form, sand_item_id: id })}
                   placeholder="-- ชนิดทราย --"
@@ -1858,7 +2122,7 @@ function calcRebarLength(
             {form.use_formwork && (
               <div className="space-y-2">
                 <MasterSelect
-                  items={materialOptions}
+                  items={optsFormMat}
                   value={form.formwork_item_id}
                   onChange={(id) =>
                     setForm({ ...form, formwork_item_id: id })
@@ -1866,7 +2130,7 @@ function calcRebarLength(
                   placeholder="-- วัสดุไม้แบบ --"
                 />
                 <MasterSelect
-                  items={laborOptions}
+                  items={optsFormLab}
                   value={form.formwork_labor_item_id}
                   onChange={(id) =>
                     setForm({ ...form, formwork_labor_item_id: id })
@@ -1890,7 +2154,7 @@ function calcRebarLength(
             </label>
             {form.use_nail && (
               <MasterSelect
-                items={materialOptions}
+                items={optsNailMat}
                 value={form.nail_item_id}
                 onChange={(id) => setForm({ ...form, nail_item_id: id })}
                 placeholder="-- ตะปู --"
@@ -1911,7 +2175,7 @@ function calcRebarLength(
             </label>
             {form.use_wire && (
               <MasterSelect
-                items={materialOptions}
+                items={optsWireMat}
                 value={form.wire_item_id}
                 onChange={(id) => setForm({ ...form, wire_item_id: id })}
                 placeholder="-- ลวดผูกเหล็ก --"
@@ -1933,7 +2197,7 @@ function calcRebarLength(
             {form.use_prop && (
               <div className="grid gap-2 sm:grid-cols-2">
                 <MasterSelect
-                  items={materialOptions}
+                  items={optsPropMat}
                   value={form.prop_item_id}
                   onChange={(id) => setForm({ ...form, prop_item_id: id })}
                   placeholder="-- ไม้ค้ำยัน --"
@@ -1965,7 +2229,7 @@ function calcRebarLength(
             {form.use_kera && (
               <div className="grid gap-2 sm:grid-cols-2">
                 <MasterSelect
-                  items={materialOptions}
+                  items={optsKeraMat}
                   value={form.kera_item_id}
                   onChange={(id) => setForm({ ...form, kera_item_id: id })}
                   placeholder="-- ไม้เคร่า --"
@@ -1997,7 +2261,7 @@ function calcRebarLength(
             {form.use_excavate && (
               <div className="space-y-2">
                 <MasterSelect
-                  items={laborOptions}
+                  items={optsExcavateLab}
                   value={form.excavate_item_id}
                   onChange={(id) =>
                     setForm({ ...form, excavate_item_id: id })
@@ -2054,7 +2318,7 @@ function calcRebarLength(
             {form.use_backfill && (
               <>
                 <MasterSelect
-                  items={laborOptions}
+                  items={optsBackfillLab}
                   value={form.backfill_item_id}
                   onChange={(id) =>
                     setForm({ ...form, backfill_item_id: id })
@@ -2081,7 +2345,7 @@ function calcRebarLength(
           <div className="space-y-1 border rounded-md p-3 bg-slate-50">
             <Label>ค่าแรงงานเหล็ก (A–D รวม) — เลือกครั้งเดียว</Label>
             <MasterSelect
-              items={laborOptions}
+              items={optsRebarLab}
               value={form.rebar_labor_item_id}
               onChange={(id) =>
                 setForm({ ...form, rebar_labor_item_id: id })
@@ -2174,7 +2438,7 @@ function calcRebarLength(
       {(!isTie || row.is_auto_count || row.item_id) && (
         <>
           <MasterSelect
-            items={materialOptions}
+            items={optsRebarMat}
             value={row.item_id}
             onChange={(id) =>
               updateRebarField(row.position_code, "item_id", id)
@@ -2417,38 +2681,51 @@ function calcRebarLength(
                           <th className="py-2 text-right">เงินค่าแรง</th>
                         </tr>
                       </thead>
-                      <tbody>
-                        {results.map((r, i) => {
-                          const isMat = r.item_type === "material";
-                          const priceMat = isMat ? r.unit_price : 0;
-                          const priceLab = isMat ? 0 : r.unit_price;
-                          const amtMat = isMat ? r.amount_raw : 0;
-                          const amtLab = isMat ? 0 : r.amount_raw;
-                          return (
-                            <tr key={i} className="border-b border-slate-100">
-                              <td className="py-2 pr-2">{r.item_name}</td>
-                              <td className="py-2 pr-2 text-xs text-slate-400">
-                                {r.source}
-                              </td>
-                              <td className="py-2 pr-2 text-right">
-                                {r.quantity_raw.toLocaleString()}
-                              </td>
-                              <td className="py-2 pr-2">{r.unit}</td>
-                              <td className="py-2 pr-2 text-right">
-                                {priceMat.toLocaleString()}
-                              </td>
-                              <td className="py-2 pr-2 text-right">
-                                {priceLab.toLocaleString()}
-                              </td>
-                              <td className="py-2 pr-2 text-right">
-                                {amtMat.toLocaleString()}
-                              </td>
-                              <td className="py-2 text-right">
-                                {amtLab.toLocaleString()}
+                                            <tbody>
+                        {checkGrouped.map((g) => (
+  <Fragment key={g.label}>
+    <tr className="bg-slate-50">
+                              <td
+                                colSpan={8}
+                                className="py-1.5 pl-2 text-xs font-semibold text-sky-600"
+                              >
+                                {g.label}
                               </td>
                             </tr>
-                          );
-                        })}
+                            {g.rows.map((r, i) => {
+                              const isMat = r.item_type === "material";
+                              return (
+                                <tr
+                                  key={`${g.label}-${i}`}
+                                  className="border-b border-slate-100"
+                                >
+                                  <td className="py-2 pr-2 pl-3">
+                                    {r.item_name}
+                                  </td>
+                                  <td className="py-2 pr-2 text-xs text-slate-400">
+                                    {r.source}
+                                  </td>
+                                  <td className="py-2 pr-2 text-right">
+                                    {r.quantity_raw.toLocaleString()}
+                                  </td>
+                                  <td className="py-2 pr-2">{r.unit}</td>
+                                  <td className="py-2 pr-2 text-right">
+                                    {(isMat ? r.unit_price : 0).toLocaleString()}
+                                  </td>
+                                  <td className="py-2 pr-2 text-right">
+                                    {(isMat ? 0 : r.unit_price).toLocaleString()}
+                                  </td>
+                                  <td className="py-2 pr-2 text-right">
+                                    {(isMat ? r.amount_raw : 0).toLocaleString()}
+                                  </td>
+                                  <td className="py-2 text-right">
+                                    {(isMat ? 0 : r.amount_raw).toLocaleString()}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                            </Fragment>
+))}
                       </tbody>
                       <tfoot>
                         <tr className="font-medium border-t">

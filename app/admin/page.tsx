@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import AppSidebar from "@/components/AppSidebar";
+
 
 type Profile = {
   id: string;
@@ -140,7 +140,6 @@ export default function AdminPage() {
 
     return (
     <div className="min-h-screen bg-slate-50 flex">
-      <AppSidebar />
       <div className="flex-1 min-w-0">
         {/* Header */}
         <header className="bg-white border-b sticky top-0 z-10">

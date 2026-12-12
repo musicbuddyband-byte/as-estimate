@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import AppSidebar from "@/components/AppSidebar";
-import { useEffect, useRef, useState } from "react";
+
+import { useState, useRef, useEffect, Fragment } from "react";
 import { createPortal } from "react-dom";
+import { filterMaster } from "@/lib/masterFilter";
 
 type MasterItem = {
   id: string;
@@ -17,6 +18,8 @@ type MasterItem = {
   short_name: string | null;
   unit: string;
   item_type: string;
+  category?: string | null;
+  sub_category?: string | null;
   unit_price?: number | null;
   unit_weight?: number | null;
   default_waste?: number | null;
@@ -297,6 +300,7 @@ export default function PedestalClient({ projectId }: { projectId: string }) {
   const [reportWaste, setReportWaste] = useState(false);
   const [reportAsBar, setReportAsBar] = useState(false);
 const [loadingReport, setLoadingReport] = useState(false);
+  const [cloneFromName, setCloneFromName] = useState<string | null>(null);
 
   const loadElements = async () => {
     const supabase = createClient();
@@ -325,7 +329,9 @@ const [loadingReport, setLoadingReport] = useState(false);
       setProjectName(project?.name || "");
       const { data: master } = await supabase
         .from("master_items")
-        .select("id, code, name, short_name, unit, item_type, unit_price, unit_weight, default_waste, standard_length")
+        .select(
+  "id, code, name, short_name, unit, item_type, category, sub_category, unit_price, unit_weight, default_waste, standard_length"
+)
         .eq("is_active", true)
         .order("name");
       setItems(master || []);
@@ -335,12 +341,41 @@ const [loadingReport, setLoadingReport] = useState(false);
     init();
   }, [projectId]);
 
-  const materialOptions = items
-    .filter((i) => i.item_type === "material")
-    .map((i) => ({ id: i.id, label: `${i.short_name ? i.short_name + " — " : ""}${i.name} (${i.code})` }));
-  const laborOptions = items
-    .filter((i) => i.item_type === "labor")
-    .map((i) => ({ id: i.id, label: `${i.short_name ? i.short_name + " — " : ""}${i.name} (${i.code})` }));
+  const toOpts = (list: MasterItem[]) =>
+     list.map((i) => ({
+       id: i.id,
+       label: `${i.short_name ? i.short_name + " — " : ""}${i.name} (${i.code})`,
+     }));
+ 
+   const allMat = items.filter((i) => i.item_type === "material");
+   const allLab = items.filter((i) => i.item_type === "labor");
+   const withFb = (list: { id: string; label: string }[], all: MasterItem[]) =>
+     list.length > 0 ? list : toOpts(all);
+ 
+   const optsConcreteMat = toOpts(
+     filterMaster(items, "material", ["คอนกรีต"])
+   );
+   const optsConcreteLab = toOpts(
+     filterMaster(items, "labor", ["คอนกรีต"])
+   );
+   const optsFormMat = toOpts(
+     filterMaster(items, "material", ["ไม้แบบ"])
+   );
+   const optsFormLab = toOpts(
+     filterMaster(items, "labor", ["ไม้แบบ"])
+   );
+   const optsNailMat = toOpts(
+     filterMaster(items, "material", ["ลวด,ตะปู"])
+   );
+   const optsWireMat = toOpts(
+     filterMaster(items, "material", ["ลวด,ตะปู"])
+   );
+   const optsRebarMat = toOpts(
+     filterMaster(items, "material", ["เหล็กเส้น"])
+   );
+   const optsRebarLab = toOpts(
+     filterMaster(items, "labor", ["เหล็กเส้น"])
+   );
 
   const getItem = (id: string | null | undefined) => items.find((i) => i.id === id) || null;
 
@@ -412,15 +447,53 @@ next.main_lap_m = String(data.main_lap_m ?? "0");
 next.main_embed_m = String(data.main_embed_m ?? "0");
 next.tie_layers = String(data.tie_layers ?? 1);
     }
-    setForm(next);
+       setForm(next);
     setSelectedId(elementId);
+    setCloneFromName(null);
   };
 
-  const handleSave = async () => {
-    if (!form.name.trim()) {
+   const handleClone = async (elementId: string) => {
+    const el = elements.find((e) => e.id === elementId);
+    const src = String(el?.name || "").trim();
+
+    await loadOne(elementId);
+
+    // loadOne ตั้ง selectedId + เคลียร์ cloneFromName แล้ว
+    // ตั้งใหม่เพื่อเข้าโหมดสร้างสำเนา
+    setSelectedId(null);
+    setCloneFromName(src || null);
+    setForm((prev) => ({
+      ...prev,
+      name: src ? `${src} (สำเนา)` : "",
+    }));
+    setTab("add");
+  };
+
+    const handleSave = async () => {
+    const name = form.name.trim();
+
+    if (!name) {
       alert("กรุณาใส่ชื่อเสาตอม่อ");
       return;
     }
+
+    if (cloneFromName && name === cloneFromName) {
+      alert(
+        `ชื่อ「${name}」ซ้ำกับต้นฉบับที่โคลน — เปลี่ยนชื่อก่อนบันทึก (เช่น P2)`
+      );
+      return;
+    }
+
+    const dup = elements.find(
+      (x) =>
+        x.id !== selectedId &&
+        String(x.name || "").trim().toLowerCase() === name.toLowerCase()
+    );
+    if (dup) {
+      alert(`ชื่อ「${name}」มีอยู่แล้วในโปรเจกต์ — ใช้ชื่ออื่น`);
+      return;
+    }
+
     setSaving(true);
     const supabase = createClient();
     let elementId = selectedId;
@@ -497,8 +570,9 @@ tie_layers: parseFloat(form.tie_layers) || 1,
       alert("บันทึกไม่สำเร็จ: " + error.message);
       return;
     }
-    await loadElements();
+        await loadElements();
     setSelectedId(elementId);
+    setCloneFromName(null);
     alert("บันทึกสำเร็จ");
   };
 
@@ -516,6 +590,37 @@ tie_layers: parseFloat(form.tie_layers) || 1,
     await loadElements();
   };
 
+    useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+      const isTyping =
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        (e.target as HTMLElement)?.isContentEditable;
+
+      // Ctrl+S / Cmd+S → บันทึก (แท็บ Add เท่านั้น)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (tab === "add" && !saving) {
+          void handleSave();
+        }
+        return;
+      }
+
+      // Delete → ลบชิ้นงาน (ไม่ตอนกำลังพิมพ์ในช่อง)
+      if (e.key === "Delete" && !isTyping) {
+        if (tab === "add" && selectedId && !saving) {
+          e.preventDefault();
+          void handleDelete();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tab, saving, selectedId, form]); // form ถ้า handleSave อ่าน form จาก closure
+  
   const loadResults = async (elementId: string) => {
     if (!elementId) {
       setResults([]);
@@ -748,6 +853,57 @@ const visibleReport = reportRows.filter((r) => {
   return Math.abs(qty) > 0.00005 || Math.abs(amt) > 0.005;
 });
 
+  const RESULT_GROUP_LABELS: Record<string, string> = {
+    concrete: "คอนกรีต",
+    concrete_labor: "คอนกรีต",
+    formwork: "ไม้แบบ",
+    formwork_labor: "ไม้แบบ",
+    nail: "ไม้แบบ",
+    prop: "ค้ำยัน",
+    kera: "เคร่า",
+    // เหล็กยืน
+    main_bar: "เหล็กยืน",
+    main: "เหล็กยืน",
+    // เหล็กปลอก — รองรับทั้ง tie และ tie_bar
+    tie: "เหล็กปลอก",
+    tie_bar: "เหล็กปลอก",
+    stirrup: "เหล็กปลอก",
+    // อื่นๆ ที่เกี่ยวกับเหล็ก
+    wire: "เหล็ก",
+    rebar_labor: "เหล็ก",
+    rebar: "เหล็ก",
+  };
+
+  const RESULT_GROUP_ORDER = [
+    "คอนกรีต",
+    "ไม้แบบ",
+    "ค้ำยัน",
+    "เคร่า",
+    "เหล็กยืน",
+    "เหล็กปลอก",
+    "เหล็ก",
+  ];
+
+  const checkGrouped = (() => {
+    const map = new Map<string, ResultRow[]>();
+    for (const r of results) {
+      const label = RESULT_GROUP_LABELS[r.source] || r.source || "อื่นๆ";
+      if (!map.has(label)) map.set(label, []);
+      map.get(label)!.push(r);
+    }
+    const ordered: { label: string; rows: ResultRow[] }[] = [];
+    for (const label of RESULT_GROUP_ORDER) {
+      if (map.has(label)) {
+        ordered.push({ label, rows: map.get(label)! });
+        map.delete(label);
+      }
+    }
+    for (const [label, rows] of map) {
+      ordered.push({ label, rows });
+    }
+    return ordered;
+  })();
+
 const totalMaterial = visibleReport
   .filter((r) => r.item_type === "material")
   .reduce((s, r) => s + (reportWaste ? r.amount_with_waste : r.amount_raw), 0);
@@ -770,7 +926,7 @@ const totalLabor = visibleReport
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
-      <AppSidebar projectId={projectId} projectName={projectName} />
+
       <div className="flex-1 min-w-0">
         <header className="sticky top-0 z-10 border-b bg-white">
           <div className="mx-auto max-w-5xl space-y-3 px-4 py-3">
@@ -801,29 +957,60 @@ const totalLabor = visibleReport
       <CardHeader>
         <CardTitle className="text-base">ชิ้นงาน</CardTitle>
       </CardHeader>
-      <CardContent className="space-y-2">
-        <Button
-          size="sm"
-          className="w-full"
-          onClick={() => {
-            setSelectedId(null);
-            setForm(emptyForm());
-          }}
-        >
-          + เพิ่มเสาตอม่อ
-        </Button>
-        {elements.map((el) => (
-          <button
-            key={el.id}
-            type="button"
-            onClick={() => loadOne(el.id)}
-            className={`w-full rounded-md border px-3 py-2 text-left text-sm ${
-              selectedId === el.id ? "border-blue-300 bg-blue-50" : "bg-white"
-            }`}
+          <CardContent className="space-y-2">
+        <div className="flex gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="flex-1"
+            disabled={!selectedId}
+            onClick={() => {
+              if (!selectedId) return;
+              void handleClone(selectedId);
+            }}
           >
-            {el.name}
-          </button>
-        ))}
+            สร้างซ้ำ
+          </Button>
+          <Button
+            size="sm"
+            className="flex-1"
+            onClick={() => {
+              setSelectedId(null);
+              setCloneFromName(null);
+              setForm(emptyForm());
+            }}
+          >
+            + เพิ่มเสาตอม่อ
+          </Button>
+        </div>
+
+        {cloneFromName && (
+          <p className="rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-800">
+            กำลังสร้างสำเนาจาก「{cloneFromName}」— เปลี่ยนชื่อแล้วกดบันทึก
+          </p>
+        )}
+
+        <div className="max-h-[420px] space-y-1 overflow-y-auto">
+          {elements.map((el) => (
+            <button
+              key={el.id}
+              type="button"
+              onClick={() => loadOne(el.id)}
+              className={`w-full rounded-md border px-3 py-2 text-left text-sm ${
+                selectedId === el.id
+                  ? "border-blue-300 bg-blue-50"
+                  : "bg-white"
+              }`}
+            >
+              {el.name}
+            </button>
+          ))}
+          {elements.length === 0 && (
+            <p className="py-4 text-center text-xs text-slate-400">
+              ยังไม่มีชิ้นงาน
+            </p>
+          )}
+        </div>
       </CardContent>
     </Card>
 
@@ -918,13 +1105,13 @@ const totalLabor = visibleReport
         </CardHeader>
         <CardContent className="space-y-3">
           <MasterSelect
-            items={materialOptions}
+            items={optsConcreteMat}
             value={form.concrete_item_id}
             onChange={(id) => patch({ concrete_item_id: id })}
             placeholder="-- คอนกรีต --"
           />
           <MasterSelect
-            items={laborOptions}
+            items={optsConcreteLab}
             value={form.concrete_labor_item_id}
             onChange={(id) => patch({ concrete_labor_item_id: id })}
             placeholder="-- ค่าแรงคอนกรีต --"
@@ -940,13 +1127,13 @@ const totalLabor = visibleReport
           {form.use_formwork && (
             <>
               <MasterSelect
-                items={materialOptions}
+                items={optsFormMat}
                 value={form.formwork_item_id}
                 onChange={(id) => patch({ formwork_item_id: id })}
                 placeholder="-- ไม้แบบ --"
               />
               <MasterSelect
-                items={laborOptions}
+                items={optsFormLab}
                 value={form.formwork_labor_item_id}
                 onChange={(id) => patch({ formwork_labor_item_id: id })}
                 placeholder="-- ค่าแรงไม้แบบ --"
@@ -963,7 +1150,7 @@ const totalLabor = visibleReport
           </label>
           {form.use_nail && (
             <MasterSelect
-              items={materialOptions}
+              items={optsNailMat}
               value={form.nail_item_id}
               onChange={(id) => patch({ nail_item_id: id })}
               placeholder="-- ตะปู --"
@@ -981,7 +1168,7 @@ const totalLabor = visibleReport
         </CardHeader>
         <CardContent className="space-y-4">
           <MasterSelect
-            items={laborOptions}
+            items={optsRebarLab}
             value={form.rebar_labor_item_id}
             onChange={(id) => patch({ rebar_labor_item_id: id })}
             placeholder="-- ค่าแรงเหล็ก --"
@@ -1002,7 +1189,7 @@ const totalLabor = visibleReport
               </label>
             </div>
             <MasterSelect
-              items={materialOptions}
+              items={optsRebarMat}
               value={form.main_item_id}
               onChange={(id) => patch({ main_item_id: id })}
               placeholder="-- ชนิดเหล็กยืน --"
@@ -1055,7 +1242,7 @@ const totalLabor = visibleReport
               </label>
             </div>
             <MasterSelect
-              items={materialOptions}
+              items={optsRebarMat}
               value={form.tie_item_id}
               onChange={(id) => patch({ tie_item_id: id })}
               placeholder="-- ชนิดเหล็กปลอก --"
@@ -1120,7 +1307,7 @@ const totalLabor = visibleReport
           </label>
           {form.use_wire && (
             <MasterSelect
-              items={materialOptions}
+              items={optsWireMat}
               value={form.wire_item_id}
               onChange={(id) => patch({ wire_item_id: id })}
               placeholder="-- ลวด --"
@@ -1254,22 +1441,52 @@ const totalLabor = visibleReport
                   <th className="py-2 text-right">เงินค่าแรง</th>
                 </tr>
               </thead>
-              <tbody>
-                {results.map((r, i) => {
-                  const isMat = r.item_type === "material";
-                  return (
-                    <tr key={i} className="border-b border-slate-100">
-                      <td className="py-2 pr-2">{r.item_name}</td>
-                      <td className="py-2 pr-2 text-right">{r.quantity_raw.toLocaleString()}</td>
-                      <td className="py-2 pr-2">{r.unit}</td>
-                      <td className="py-2 pr-2 text-right">{(isMat ? r.unit_price : 0).toLocaleString()}</td>
-                      <td className="py-2 pr-2 text-right">{(isMat ? 0 : r.unit_price).toLocaleString()}</td>
-                      <td className="py-2 pr-2 text-right">{(isMat ? r.amount_raw : 0).toLocaleString()}</td>
-                      <td className="py-2 text-right">{(isMat ? 0 : r.amount_raw).toLocaleString()}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
+                                    <tbody>
+                        {checkGrouped.map((g) => (
+  <Fragment key={g.label}>
+    <tr className="bg-slate-50">
+                              <td
+                                colSpan={8}
+                                className="py-1.5 pl-2 text-xs font-semibold text-sky-600"
+                              >
+                                {g.label}
+                              </td>
+                            </tr>
+                            {g.rows.map((r, i) => {
+                              const isMat = r.item_type === "material";
+                              return (
+                                <tr
+                                  key={`${g.label}-${i}`}
+                                  className="border-b border-slate-100"
+                                >
+                                  <td className="py-2 pr-2 pl-3">
+                                    {r.item_name}
+                                  </td>
+                                  <td className="py-2 pr-2 text-xs text-slate-400">
+                                    {r.source}
+                                  </td>
+                                  <td className="py-2 pr-2 text-right">
+                                    {r.quantity_raw.toLocaleString()}
+                                  </td>
+                                  <td className="py-2 pr-2">{r.unit}</td>
+                                  <td className="py-2 pr-2 text-right">
+                                    {(isMat ? r.unit_price : 0).toLocaleString()}
+                                  </td>
+                                  <td className="py-2 pr-2 text-right">
+                                    {(isMat ? 0 : r.unit_price).toLocaleString()}
+                                  </td>
+                                  <td className="py-2 pr-2 text-right">
+                                    {(isMat ? r.amount_raw : 0).toLocaleString()}
+                                  </td>
+                                  <td className="py-2 text-right">
+                                    {(isMat ? 0 : r.amount_raw).toLocaleString()}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                            </Fragment>
+))}
+                      </tbody>
             </table>
           </div>
         )}

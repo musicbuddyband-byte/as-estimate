@@ -26,6 +26,26 @@ type Project = {
   updated_at: string;
 };
 
+function formatUpdatedAt(value: string | null | undefined) {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "—";
+
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Bangkok",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(d);
+
+  const day = parts.find((p) => p.type === "day")?.value ?? "";
+  const month = parts.find((p) => p.type === "month")?.value ?? "";
+  const yearAd = Number(parts.find((p) => p.type === "year")?.value ?? 0);
+  const yearBe = yearAd > 0 ? yearAd + 543 : "";
+
+  return `${day}/${month}/${yearBe}`;
+}
+
 export default function HomePage() {
   const router = useRouter();
   const [user, setUser] = useState<any>(null);
@@ -88,6 +108,24 @@ export default function HomePage() {
     checkUserAndLoad();
   }, [router]);
 
+    useEffect(() => {
+    if (!user?.id) return;
+
+    const reload = () => {
+      void loadProjects(user.id);
+    };
+
+    // กลับมาโฟกัสแท็บ / หน้านี้ → โหลดใหม่
+    window.addEventListener("focus", reload);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") reload();
+    });
+
+    return () => {
+      window.removeEventListener("focus", reload);
+    };
+  }, [user?.id]);
+
   const loadProjects = async (userId: string) => {
     const supabase = createClient();
     const { data, error } = await supabase
@@ -127,7 +165,7 @@ export default function HomePage() {
       setShowForm(false);
       await loadProjects(user.id);
       // เปิดโปรเจกต์ใหม่ทันที
-      if (data) {
+            if (data) {
         router.push(`/projects/${data.id}`);
       }
     }
@@ -147,7 +185,32 @@ export default function HomePage() {
       await loadProjects(user.id);
     }
   };
+  const openProject = async (id: string) => {
+    const supabase = createClient();
+    const now = new Date().toISOString();
 
+    const { error } = await supabase
+      .from("projects")
+      .update({ updated_at: now })
+      .eq("id", id);
+
+    if (error) {
+      console.error("อัปเดต updated_at ไม่สำเร็จ:", error);
+      // ยังเปิดโปรเจกต์ได้ แม้แตะเวลาไม่ผ่าน
+    } else {
+      // อัปเดตรายการบนหน้าทันที ไม่ต้องรอโหลดใหม่
+      setProjects((prev) =>
+        prev
+          .map((p) => (p.id === id ? { ...p, updated_at: now } : p))
+          .sort(
+            (a, b) =>
+              new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+          )
+      );
+    }
+
+    router.push(`/projects/${id}`);
+  };
   const handleLogout = async () => {
     const supabase = createClient();
     await supabase.auth.signOut();
@@ -308,7 +371,7 @@ export default function HomePage() {
   <Card
     key={project.id}
     className="hover:shadow-md transition-shadow cursor-pointer group"
-    onClick={() => router.push(`/projects/${project.id}`)}
+        onClick={() => void openProject(project.id)}
   >
     <CardHeader className="pb-2">
       <CardTitle className="text-base line-clamp-1">
@@ -324,9 +387,9 @@ export default function HomePage() {
         <Button
           size="sm"
           className="flex-1"
-          onClick={(e) => {
+                    onClick={(e) => {
             e.stopPropagation();
-            router.push(`/projects/${project.id}`);
+            void openProject(project.id);
           }}
         >
           เปิด
@@ -343,8 +406,8 @@ export default function HomePage() {
           ลบ
         </Button>
       </div>
-      <p className="text-xs text-slate-400 mt-2">
-        อัปเดต {new Date(project.updated_at).toLocaleDateString("th-TH")}
+             <p className="text-xs text-slate-400 mt-2">
+        อัปเดต {formatUpdatedAt(project.updated_at || project.created_at)}
       </p>
     </CardContent>
   </Card>

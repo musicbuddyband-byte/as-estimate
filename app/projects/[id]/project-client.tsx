@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import AppSidebar from "@/components/AppSidebar";
+
 
 type Project = {
   id: string;
@@ -64,7 +64,6 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
 
   return (
   <div className="min-h-screen bg-slate-50 flex">
-    <AppSidebar projectId={projectId} projectName={project?.name ?? null} />
     <div className="flex-1 min-w-0">
       <header className="bg-white border-b sticky top-0 z-10">
         <div className="max-w-6xl mx-auto px-4 py-3 flex justify-between items-center">

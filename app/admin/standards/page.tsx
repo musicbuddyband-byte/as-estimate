@@ -1,10 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
@@ -16,6 +22,10 @@ type MasterItem = {
   unit: string;
   item_type: string;
   is_active: boolean;
+  unit_price?: number | null;
+  /** ความยาวมาตรฐานต่อหน่วยขาย เช่น ท่อนละ 6.00 ม. */
+  standard_length?: number | null;
+  unit_weight?: number | null;
 };
 
 type StandardComponent = {
@@ -26,8 +36,11 @@ type StandardComponent = {
   is_fixed: boolean;
   note: string | null;
   sort_order: number;
+  /** บทบาทสมาชิกโครง (optional — เก็บใน note ถ้ายังไม่มีคอลัมน์) */
   master_items?: MasterItem;
 };
+
+type StandardType = "ratio" | "mix" | "conversion" | "manual" | "frame";
 
 type MasterStandard = {
   id: string;
@@ -36,9 +49,13 @@ type MasterStandard = {
   category: string;
   input_unit: string;
   waste_percent: number;
-  standard_type: "ratio" | "mix" | "conversion" | "manual";
+  standard_type: StandardType;
   description: string | null;
   is_active: boolean;
+  material_unit_price?: number | null;
+  labor_unit_price?: number | null;
+  exported_item_id?: string | null;
+  last_calculated_at?: string | null;
   standard_components?: StandardComponent[];
 };
 
@@ -53,31 +70,125 @@ const CATEGORIES = [
 ];
 
 const CATEGORY_CODES: Record<string, string> = {
-  "เตรียมการ": "PR",
-  "โครงสร้าง": "S",
-  "หลังคา": "RF",
-  "สถาปัตยกรรม": "A",
-  "ไฟฟ้า": "EL",
+  เตรียมการ: "PR",
+  โครงสร้าง: "S",
+  หลังคา: "RF",
+  สถาปัตยกรรม: "A",
+  ไฟฟ้า: "EL",
   "ประปา-สุขาภิบาล": "SN",
-  "อื่นๆ": "OW",
+  อื่นๆ: "OW",
 };
 
-const STANDARD_TYPES = [
-  { value: "ratio", label: "อัตราส่วน (ratio)" },
-  { value: "mix", label: "ส่วนผสม (mix)" },
-  { value: "conversion", label: "แปลงหน่วย (conversion)" },
-  { value: "manual", label: "กรอกเอง (manual)" },
-] as const;
+const STANDARD_TYPES: { value: StandardType; label: string; hint: string }[] = [
+  {
+    value: "ratio",
+    label: "อัตราส่วน (ratio)",
+    hint: "เช่น ปูน : ทราย : หิน",
+  },
+  {
+    value: "mix",
+    label: "ส่วนผสม (mix)",
+    hint: "หลายรายการต่อ 1 หน่วย · เผื่อรายชิ้น",
+  },
+  {
+    value: "conversion",
+    label: "แปลงหน่วย (conversion)",
+    hint: "แปลงหน่วยเดียว",
+  },
+  {
+    value: "manual",
+    label: "กรอกเอง (manual)",
+    hint: "ไม่บังคับสูตร",
+  },
+  {
+    value: "frame",
+    label: "โครง / ทรัส (frame)",
+    hint: "อะเส · จันทัน · แป · เพลท ต่อ ม. หรือต่อชุด → ส่งออก Master แล้วเลือกที่หน้าหลังคา",
+  },
+];
+
+/** บทบาทสมาชิกโครง — ใส่ในหมายเหตุเพื่อจัดกลุ่ม */
+const FRAME_ROLES = [
+  { value: "", label: "— ไม่ระบุ —" },
+  { value: "ase", label: "อะเส / ขอบ" },
+  { value: "khue", label: "ขื่อ" },
+  { value: "rafter", label: "จันทัน" },
+  { value: "ridge", label: "อกไก่ / สันหลังคา / เสาดั้ง" },
+  { value: "purlin", label: "แป" },
+  { value: "web", label: "โครงย่อย" },
+  { value: "plate", label: "แผ่นเพลท / แผ่นยึด" },
+  { value: "fastener", label: "น็อต / สลัก" },
+  { value: "labor", label: "ค่าแรง" },
+  { value: "other", label: "อื่น ๆ" },
+];
+
+const FRAME_ROLE_LABEL: Record<string, string> = Object.fromEntries(
+  FRAME_ROLES.filter((r) => r.value).map((r) => [r.value, r.label])
+);
+
+const UNIT_PRESETS = ["ม.", "ชุด", "ตร.ม.", "ลบ.ม.", "เส้น", "จุด"];
 
 const emptyForm = {
   code: "",
   name: "",
-  category: "โครงสร้าง",
-  input_unit: "ตร.ม.",
+  category: "หลังคา",
+  input_unit: "ม.",
   waste_percent: "0",
-  standard_type: "ratio" as "ratio" | "mix" | "conversion" | "manual",
+  standard_type: "frame" as StandardType,
   description: "",
 };
+
+function parseRoleFromNote(note: string | null): string {
+  if (!note) return "";
+  const m = note.match(/^\[role:([a-z_]+)\]\s*/i);
+  return m ? m[1].toLowerCase() : "";
+}
+
+function stripRoleFromNote(note: string | null): string {
+  if (!note) return "";
+  return note.replace(/^\[role:[a-z_]+\]\s*/i, "").trim();
+}
+
+function buildNote(role: string, note: string): string | null {
+  const body = note.trim();
+  if (role) {
+    return body ? `[role:${role}] ${body}` : `[role:${role}]`;
+  }
+  return body || null;
+}
+
+/** ข้อความอ้างอิงหน่วยขาย Master (ไม่ใช้เป็นหน่วยปริมาณในมาตรฐาน) */
+function itemSellMeta(item?: MasterItem | null): string {
+  if (!item) return "";
+  const unit = (item.unit || "").trim() || "หน่วย";
+  const price = Number(item.unit_price) || 0;
+  const len = Number(item.standard_length) || 0;
+  const parts: string[] = [];
+  parts.push(`ขายเป็น${unit}`);
+  if (len > 0) parts.push(`ยาว ${len} ม./${unit}`);
+  if (price > 0) {
+    parts.push(
+      `${price.toLocaleString("th-TH", { maximumFractionDigits: 2 })} บาท/${unit}`
+    );
+    if (len > 0) {
+      const perM = price / len;
+      parts.push(
+        `≈ ${perM.toLocaleString("th-TH", { maximumFractionDigits: 2 })} บาท/ม.`
+      );
+    }
+  }
+  return parts.join(" · ");
+}
+
+/** หน่วยที่แสดงคู่กับปริมาณในมาตรฐาน = หน่วยของมาตรฐาน ไม่ใช่หน่วยขาย */
+function qtyUnitLabel(
+  standardInputUnit: string,
+  item?: MasterItem | null
+): string {
+  const std = (standardInputUnit || "").trim();
+  if (std) return std;
+  return item?.unit || "หน่วย";
+}
 
 export default function MasterStandardsPage() {
   const router = useRouter();
@@ -90,19 +201,34 @@ export default function MasterStandardsPage() {
   const [formLoading, setFormLoading] = useState(false);
   const [form, setForm] = useState(emptyForm);
 
-  const [selectedStandardId, setSelectedStandardId] = useState<string | null>(null);
+  const [selectedStandardId, setSelectedStandardId] = useState<string | null>(
+    null
+  );
   const [compItemId, setCompItemId] = useState("");
   const [compQty, setCompQty] = useState("");
   const [compWaste, setCompWaste] = useState("1.00");
   const [compFixed, setCompFixed] = useState(true);
   const [compNote, setCompNote] = useState("");
+  const [compRole, setCompRole] = useState("");
   const [compLoading, setCompLoading] = useState(false);
   const [filterCategory, setFilterCategory] = useState("ทั้งหมด");
+  const [filterType, setFilterType] = useState("ทั้งหมด");
+
+  const [editingCompId, setEditingCompId] = useState<string | null>(null);
+  const [editCompQty, setEditCompQty] = useState("");
+  const [editCompWaste, setEditCompWaste] = useState("1.00");
+  const [editCompFixed, setEditCompFixed] = useState(true);
+  const [editCompNote, setEditCompNote] = useState("");
+  const [editCompRole, setEditCompRole] = useState("");
+  const [editCompLoading, setEditCompLoading] = useState(false);
+  const [exportLoading, setExportLoading] = useState(false);
 
   useEffect(() => {
     const init = async () => {
       const supabase = createClient();
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
         router.push("/login");
         return;
@@ -132,7 +258,8 @@ export default function MasterStandardsPage() {
     const supabase = createClient();
     const { data, error } = await supabase
       .from("master_standards")
-      .select(`
+      .select(
+        `
         *,
         standard_components (
           id,
@@ -142,24 +269,27 @@ export default function MasterStandardsPage() {
           is_fixed,
           note,
           sort_order,
-          master_items ( id, code, name, short_name, unit, item_type, is_active )
+          master_items ( id, code, name, short_name, unit, item_type, is_active, unit_price, standard_length, unit_weight )
         )
-      `)
+      `
+      )
       .order("category")
       .order("code");
 
-    if (!error) setStandards(data || []);
+    if (!error) setStandards((data as MasterStandard[]) || []);
   };
 
   const loadItems = async () => {
     const supabase = createClient();
     const { data, error } = await supabase
       .from("master_items")
-      .select("id, code, name, short_name, unit, item_type, is_active")
+      .select(
+        "id, code, name, short_name, unit, item_type, is_active, unit_price, standard_length, unit_weight"
+      )
       .eq("is_active", true)
       .order("name");
 
-    if (!error) setItems(data || []);
+    if (!error) setItems((data as MasterItem[]) || []);
   };
 
   const generateCode = async () => {
@@ -238,7 +368,7 @@ export default function MasterStandardsPage() {
       category: std.category,
       input_unit: std.input_unit,
       waste_percent: String(std.waste_percent),
-      standard_type: std.standard_type || "ratio",
+      standard_type: (std.standard_type as StandardType) || "ratio",
       description: std.description || "",
     });
     setShowForm(true);
@@ -248,7 +378,10 @@ export default function MasterStandardsPage() {
     const supabase = createClient();
     const { error } = await supabase
       .from("master_standards")
-      .update({ is_active: !std.is_active, updated_at: new Date().toISOString() })
+      .update({
+        is_active: !std.is_active,
+        updated_at: new Date().toISOString(),
+      })
       .eq("id", std.id);
 
     if (error) alert("อัปเดตไม่สำเร็จ: " + error.message);
@@ -285,14 +418,20 @@ export default function MasterStandardsPage() {
 
     setCompLoading(true);
     const supabase = createClient();
+    const comps = selectedStandard?.standard_components || [];
+    const nextOrder =
+      comps.length > 0
+        ? Math.max(...comps.map((c) => c.sort_order || 0)) + 1
+        : 0;
+
     const { error } = await supabase.from("standard_components").insert({
       standard_id: selectedStandardId,
       item_id: compItemId,
       qty_per_unit: parseFloat(compQty) || 0,
       waste_factor: parseFloat(compWaste) || 1,
       is_fixed: compFixed,
-      note: compNote.trim() || null,
-      sort_order: 0,
+      note: buildNote(compRole, compNote),
+      sort_order: nextOrder,
     });
 
     if (error) {
@@ -303,6 +442,7 @@ export default function MasterStandardsPage() {
       setCompWaste("1.00");
       setCompFixed(true);
       setCompNote("");
+      setCompRole("");
       await loadStandards();
     }
     setCompLoading(false);
@@ -321,19 +461,391 @@ export default function MasterStandardsPage() {
     else await loadStandards();
   };
 
+  const startEditComponent = (comp: StandardComponent) => {
+    setEditingCompId(comp.id);
+    setEditCompQty(String(comp.qty_per_unit));
+    setEditCompWaste(String(comp.waste_factor));
+    setEditCompFixed(comp.is_fixed);
+    setEditCompRole(parseRoleFromNote(comp.note));
+    setEditCompNote(stripRoleFromNote(comp.note));
+  };
+
+  const cancelEditComponent = () => {
+    setEditingCompId(null);
+    setEditCompQty("");
+    setEditCompWaste("1.00");
+    setEditCompFixed(true);
+    setEditCompNote("");
+    setEditCompRole("");
+  };
+
+  const saveEditComponent = async () => {
+    if (!editingCompId) return;
+
+    setEditCompLoading(true);
+    const supabase = createClient();
+    const { error } = await supabase
+      .from("standard_components")
+      .update({
+        qty_per_unit: parseFloat(editCompQty) || 0,
+        waste_factor: parseFloat(editCompWaste) || 1,
+        is_fixed: editCompFixed,
+        note: buildNote(editCompRole, editCompNote),
+      })
+      .eq("id", editingCompId);
+
+    if (error) {
+      alert("แก้ไขไม่สำเร็จ: " + error.message);
+    } else {
+      cancelEditComponent();
+      await loadStandards();
+    }
+    setEditCompLoading(false);
+  };
+
+  /**
+   * ราคาต่อหน่วยมาตรฐาน (เช่น ต่อ 1 ม.)
+   * ถ้า Master ตั้งราคาเป็น "ท่อน/เส้น" และมี standard_length
+   * และมาตรฐานคิดเป็นความยาว (ม.) → หารด้วยความยาวท่อน
+   * ตัวอย่าง: 250 บาท/ท่อน ยาว 6 ม. → 41.67 บาท/ม.
+   */
+  const effectiveUnitPrice = (
+    item: MasterItem,
+    standardInputUnit: string
+  ): { price: number; note: string } => {
+    const raw = Number(item.unit_price) || 0;
+    const stdLen = Number(item.standard_length) || 0;
+    const itemUnit = (item.unit || "").trim().toLowerCase();
+    const stdUnit = (standardInputUnit || "").trim().toLowerCase();
+
+    const pieceUnits = [
+      "ท่อน",
+      "เส้น",
+      "ชิ้น",
+      "อัน",
+      "แผ่น",
+      "ม้วน",
+      "ชุด",
+      "กล่อง",
+      "pipe",
+      "bar",
+      "pc",
+      "pcs",
+    ];
+    const lengthUnits = ["ม.", "ม", "m", "meter", "metre", "เมตร"];
+
+    const itemIsPiece = pieceUnits.some(
+      (u) => itemUnit === u || itemUnit.includes(u)
+    );
+    const standardIsLength = lengthUnits.some(
+      (u) => stdUnit === u || stdUnit.startsWith(u)
+    );
+    const itemIsLength = lengthUnits.some(
+      (u) => itemUnit === u || itemUnit.startsWith(u)
+    );
+
+    // ราคาต่อท่อน + มาตรฐานคิดเป็นเมตร → แปลงเป็นบาท/ม.
+    if (raw > 0 && stdLen > 0 && standardIsLength && (itemIsPiece || !itemIsLength)) {
+      const perM = raw / stdLen;
+      return {
+        price: perM,
+        note: `${raw} บาท/${item.unit || "หน่วย"} ÷ ${stdLen} ม. = ${perM.toFixed(2)} บาท/ม.`,
+      };
+    }
+
+    return {
+      price: raw,
+      note: `${raw} บาท/${item.unit || "หน่วย"}`,
+    };
+  };
+
+  const calculatePrice = async (standardId: string) => {
+    const std = standards.find((s) => s.id === standardId);
+    if (!std) return;
+
+    const components = std.standard_components || [];
+    if (components.length === 0) {
+      alert("ยังไม่มีส่วนประกอบ ให้เพิ่มก่อน");
+      return;
+    }
+
+    let materialTotal = 0;
+    let laborTotal = 0;
+    const lines: string[] = [];
+
+    for (const comp of components) {
+      const item = items.find((i) => i.id === comp.item_id);
+      if (!item) continue;
+
+      const qty = Number(comp.qty_per_unit) || 0;
+      const waste = Number(comp.waste_factor) || 1;
+      const { price, note } = effectiveUnitPrice(item, std.input_unit);
+      const amount = qty * waste * price;
+
+      const name =
+        item.short_name || item.name || item.code || "รายการ";
+      lines.push(
+        `• ${name}: ${qty} × ${waste} × (${note}) = ${amount.toFixed(2)}`
+      );
+
+      if (item.item_type === "material") {
+        materialTotal += amount;
+      } else {
+        laborTotal += amount;
+      }
+    }
+
+    const supabase = createClient();
+    const { error } = await supabase
+      .from("master_standards")
+      .update({
+        material_unit_price: Number(materialTotal.toFixed(2)),
+        labor_unit_price: Number(laborTotal.toFixed(2)),
+        last_calculated_at: new Date().toISOString(),
+      })
+      .eq("id", standardId);
+
+    if (error) {
+      alert("คำนวณไม่สำเร็จ: " + error.message);
+    } else {
+      await loadStandards();
+      alert(
+        [
+          `คำนวณเสร็จ — ต่อ 1 ${std.input_unit}`,
+          `ราคาวัสดุ: ${materialTotal.toFixed(2)} บาท`,
+          `ราคาค่าแรง: ${laborTotal.toFixed(2)} บาท`,
+          "",
+          "รายละเอียด:",
+          ...lines,
+        ].join("\n")
+      );
+    }
+  };
+
+  const exportToMasterItems = async (standardId: string) => {
+    const std = standards.find((s) => s.id === standardId);
+    if (!std) return;
+
+    if (std.material_unit_price == null && std.labor_unit_price == null) {
+      alert("กรุณากดคำนวณราคาก่อนส่งออก");
+      return;
+    }
+
+    const materialPrice = Number(std.material_unit_price) || 0;
+    const laborPrice = Number(std.labor_unit_price) || 0;
+
+    if (materialPrice <= 0 && laborPrice <= 0) {
+      alert("ราคาเป็น 0 ทั้งคู่ ไม่สามารถส่งออกได้");
+      return;
+    }
+
+    setExportLoading(true);
+    const supabase = createClient();
+
+    try {
+      let exportedId = std.exported_item_id || null;
+
+      if (materialPrice > 0) {
+        const matPayload = {
+          name: std.name,
+          short_name: std.name,
+          category: std.category,
+          sub_category:
+            std.standard_type === "frame" ? "โครงทรัส" : null,
+          item_type: "material" as const,
+          unit: std.input_unit,
+          unit_price: materialPrice,
+          unit_weight: null,
+          default_waste: 1,
+          standard_length: null,
+          source_standard_id: std.id,
+          is_active: true,
+          updated_at: new Date().toISOString(),
+        };
+
+        if (exportedId) {
+          const { error } = await supabase
+            .from("master_items")
+            .update(matPayload)
+            .eq("id", exportedId);
+          if (error) throw error;
+        } else {
+          const catCode = CATEGORY_CODES[std.category] || "X";
+          const prefix = `${catCode}-STD-a1-`;
+
+          const { data: codes } = await supabase
+            .from("master_items")
+            .select("code")
+            .like("code", `${prefix}%`)
+            .order("code", { ascending: false })
+            .limit(20);
+
+          let nextNum = 1;
+          if (codes && codes.length > 0) {
+            const nums = codes
+              .map((r) => parseInt(r.code.replace(prefix, ""), 10))
+              .filter((n) => !isNaN(n));
+            if (nums.length > 0) nextNum = Math.max(...nums) + 1;
+          }
+
+          const code = `${prefix}${String(nextNum).padStart(3, "0")}`;
+
+          const { data: inserted, error } = await supabase
+            .from("master_items")
+            .insert({ ...matPayload, code })
+            .select("id")
+            .single();
+
+          if (error) throw error;
+          exportedId = inserted.id;
+        }
+      }
+
+      if (laborPrice > 0) {
+        const { data: existingLabor } = await supabase
+          .from("master_items")
+          .select("id")
+          .eq("source_standard_id", std.id)
+          .eq("item_type", "labor")
+          .maybeSingle();
+
+        const labPayload = {
+          name: std.name + " (ค่าแรง)",
+          short_name: std.name,
+          category: std.category,
+          sub_category:
+            std.standard_type === "frame" ? "โครงทรัส" : null,
+          item_type: "labor" as const,
+          unit: std.input_unit,
+          unit_price: laborPrice,
+          unit_weight: null,
+          default_waste: 1,
+          standard_length: null,
+          source_standard_id: std.id,
+          is_active: true,
+          updated_at: new Date().toISOString(),
+        };
+
+        if (existingLabor?.id) {
+          const { error } = await supabase
+            .from("master_items")
+            .update(labPayload)
+            .eq("id", existingLabor.id);
+          if (error) throw error;
+        } else {
+          const catCode = CATEGORY_CODES[std.category] || "X";
+          const prefix = `${catCode}-STD-a2-`;
+
+          const { data: codes } = await supabase
+            .from("master_items")
+            .select("code")
+            .like("code", `${prefix}%`)
+            .order("code", { ascending: false })
+            .limit(20);
+
+          let nextNum = 1;
+          if (codes && codes.length > 0) {
+            const nums = codes
+              .map((r) => parseInt(r.code.replace(prefix, ""), 10))
+              .filter((n) => !isNaN(n));
+            if (nums.length > 0) nextNum = Math.max(...nums) + 1;
+          }
+
+          const code = `${prefix}${String(nextNum).padStart(3, "0")}`;
+
+          const { error } = await supabase
+            .from("master_items")
+            .insert({ ...labPayload, code });
+          if (error) throw error;
+        }
+      }
+
+      const { error: stdError } = await supabase
+        .from("master_standards")
+        .update({
+          exported_item_id: exportedId,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", std.id);
+
+      if (stdError) throw stdError;
+
+      await loadStandards();
+      alert(
+        exportedId && std.exported_item_id
+          ? "อัปเดตราคาใน Master วัสดุเรียบร้อย"
+          : "ส่งออกไป Master วัสดุเรียบร้อย — เลือกใช้ที่หน้าหลังคาได้เลย"
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "เกิดข้อผิดพลาด";
+      alert("ส่งออกไม่สำเร็จ: " + msg);
+    } finally {
+      setExportLoading(false);
+    }
+  };
+
   const selectedStandard = standards.find((s) => s.id === selectedStandardId);
 
-  const filteredStandards =
-    filterCategory === "ทั้งหมด"
-      ? standards
-      : standards.filter((s) => s.category === filterCategory);
+  const filteredStandards = useMemo(() => {
+    return standards.filter((s) => {
+      if (filterCategory !== "ทั้งหมด" && s.category !== filterCategory)
+        return false;
+      if (filterType !== "ทั้งหมด" && s.standard_type !== filterType)
+        return false;
+      return true;
+    });
+  }, [standards, filterCategory, filterType]);
 
   const typeLabel = (t: string) =>
     STANDARD_TYPES.find((x) => x.value === t)?.label || t;
 
+  const isFrameType =
+    form.standard_type === "frame" ||
+    selectedStandard?.standard_type === "frame";
+
+  /** จัดกลุ่มส่วนประกอบตาม role (จาก note) */
+  const groupedComponents = useMemo(() => {
+    const list = selectedStandard?.standard_components || [];
+    const sorted = [...list].sort(
+      (a, b) => (a.sort_order || 0) - (b.sort_order || 0)
+    );
+    if (selectedStandard?.standard_type !== "frame") {
+      return [{ role: "", label: "", items: sorted }];
+    }
+    const map = new Map<string, StandardComponent[]>();
+    for (const c of sorted) {
+      const role = parseRoleFromNote(c.note) || "other";
+      if (!map.has(role)) map.set(role, []);
+      map.get(role)!.push(c);
+    }
+    const order = FRAME_ROLES.map((r) => r.value).filter(Boolean);
+    const groups: { role: string; label: string; items: StandardComponent[] }[] =
+      [];
+    for (const role of order) {
+      const itemsIn = map.get(role);
+      if (itemsIn?.length)
+        groups.push({
+          role,
+          label: FRAME_ROLE_LABEL[role] || role,
+          items: itemsIn,
+        });
+    }
+    // roles ที่ไม่อยู่ในลิสต์
+    for (const [role, itemsIn] of map) {
+      if (!order.includes(role)) {
+        groups.push({
+          role,
+          label: FRAME_ROLE_LABEL[role] || role,
+          items: itemsIn,
+        });
+      }
+    }
+    return groups.length ? groups : [{ role: "", label: "", items: sorted }];
+  }, [selectedStandard]);
+
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
         <p className="text-slate-500">กำลังโหลด...</p>
       </div>
     );
@@ -341,8 +853,8 @@ export default function MasterStandardsPage() {
 
   if (!isAdmin) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <Card className="max-w-md w-full mx-4">
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <Card className="mx-4 w-full max-w-md">
           <CardHeader>
             <CardTitle className="text-red-600">ไม่มีสิทธิ์เข้าถึง</CardTitle>
           </CardHeader>
@@ -358,14 +870,16 @@ export default function MasterStandardsPage() {
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b sticky top-0 z-10">
-        <div className="max-w-5xl mx-auto px-4 py-3 flex justify-between items-center">
+      <header className="sticky top-0 z-10 border-b bg-white">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
           <div>
             <h1 className="text-lg font-semibold text-slate-800">
               Master มาตรฐานการคำนวณ
             </h1>
             <p className="text-xs text-slate-400">
-              รหัสแบบ S-001 · รองรับ ratio / mix / manual
+              ratio / mix / manual /{" "}
+              <span className="font-medium text-orange-600">โครง·ทรัส</span> ·
+              ส่งออกไป Master วัสดุ → ใช้ที่หน้าหลังคา
             </p>
           </div>
           <div className="flex gap-2">
@@ -383,14 +897,41 @@ export default function MasterStandardsPage() {
             >
               {showForm && !editingId ? "ปิดฟอร์ม" : "+ เพิ่มมาตรฐาน"}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => router.push("/admin")}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => router.push("/admin")}
+            >
               ← กลับ
             </Button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">
+      <main className="mx-auto max-w-5xl space-y-6 px-4 py-6">
+        {/* คำแนะนำโครงทรัส */}
+        <Card className="border-orange-200 bg-orange-50/80">
+          <CardContent className="space-y-1 py-4 text-sm text-orange-950">
+            <p className="font-medium">โฟลว์โครง / ทรัส หลังคา</p>
+            <ol className="list-decimal space-y-0.5 pl-5 text-xs text-orange-900/90">
+              <li>
+                สร้างมาตรฐานประเภท <b>โครง / ทรัส</b> · หมวด <b>หลังคา</b> ·
+                หน่วย <b>ม.</b> (ต่อช่วง) หรือ <b>ชุด</b>
+              </li>
+              <li>
+                เพิ่มส่วนประกอบ: อะเส · จันทัน · แป · เพลท · ค่าแรง
+                (เลือกบทบาทสมาชิกเพื่อจัดกลุ่ม)
+              </li>
+              <li>
+                กด <b>คำนวณราคา</b> แล้ว <b>ส่งออกไป Master วัสดุ</b>
+              </li>
+              <li>
+                ที่หน้าหลังคา เลือกวัสดุทรัสจาก Master × ความยาว (ม.) ได้ทันที
+              </li>
+            </ol>
+          </CardContent>
+        </Card>
+
         {showForm && (
           <Card>
             <CardHeader>
@@ -398,7 +939,8 @@ export default function MasterStandardsPage() {
                 {editingId ? "แก้ไขมาตรฐาน" : "เพิ่มมาตรฐานใหม่"}
               </CardTitle>
               <CardDescription>
-                เลือกหมวด แล้วกดสร้างรหัส · ประเภท mix ใช้เผื่อรายส่วนประกอบ
+                เลือกประเภท <b>โครง / ทรัส</b> เมื่อต้องการประกอบเหล็กหลังคา
+                แล้วส่งราคาไป Master
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -410,8 +952,10 @@ export default function MasterStandardsPage() {
                       <Input
                         required
                         value={form.code}
-                        onChange={(e) => setForm({ ...form, code: e.target.value })}
-                        placeholder="S-001"
+                        onChange={(e) =>
+                          setForm({ ...form, code: e.target.value })
+                        }
+                        placeholder="RF-001"
                       />
                       <Button
                         type="button"
@@ -428,47 +972,109 @@ export default function MasterStandardsPage() {
                     <Input
                       required
                       value={form.name}
-                      onChange={(e) => setForm({ ...form, name: e.target.value })}
-                      placeholder="คอนกรีต ค.2 / ผนังก่ออิฐมอญ"
+                      onChange={(e) =>
+                        setForm({ ...form, name: e.target.value })
+                      }
+                      placeholder={
+                        form.standard_type === "frame"
+                          ? "ทรัสเพิงแหงน เหล็กกล่อง · ต่อ ม."
+                          : "คอนกรีต ค.2 / ผนังก่ออิฐมอญ"
+                      }
                     />
                   </div>
                   <div className="space-y-2">
                     <Label>หมวดหลัก *</Label>
                     <select
-                      className="w-full border rounded-md h-9 px-3 text-sm"
+                      className="h-9 w-full rounded-md border px-3 text-sm"
                       value={form.category}
-                      onChange={(e) => setForm({ ...form, category: e.target.value })}
+                      onChange={(e) =>
+                        setForm({ ...form, category: e.target.value })
+                      }
                     >
                       {CATEGORIES.map((c) => (
-                        <option key={c} value={c}>{c}</option>
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
                       ))}
                     </select>
                   </div>
                   <div className="space-y-2">
                     <Label>ประเภทมาตรฐาน *</Label>
                     <select
-                      className="w-full border rounded-md h-9 px-3 text-sm"
+                      className="h-9 w-full rounded-md border px-3 text-sm"
                       value={form.standard_type}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          standard_type: e.target.value as typeof form.standard_type,
-                        })
-                      }
+                      onChange={(e) => {
+                        const t = e.target.value as StandardType;
+                        setForm((prev) => ({
+                          ...prev,
+                          standard_type: t,
+                          // ค่าเริ่มต้นเมื่อเลือกโครง
+                          ...(t === "frame"
+                            ? {
+                                category:
+                                  prev.category === "โครงสร้าง"
+                                    ? "หลังคา"
+                                    : prev.category,
+                                input_unit:
+                                  prev.input_unit === "ตร.ม."
+                                    ? "ม."
+                                    : prev.input_unit,
+                              }
+                            : {}),
+                        }));
+                      }}
                     >
                       {STANDARD_TYPES.map((t) => (
-                        <option key={t.value} value={t.value}>{t.label}</option>
+                        <option key={t.value} value={t.value}>
+                          {t.label}
+                        </option>
                       ))}
                     </select>
+                    <p className="text-xs text-slate-400">
+                      {
+                        STANDARD_TYPES.find(
+                          (t) => t.value === form.standard_type
+                        )?.hint
+                      }
+                    </p>
                   </div>
                   <div className="space-y-2">
                     <Label>หน่วยที่ผู้ใช้กรอก *</Label>
-                    <Input
-                      required
-                      value={form.input_unit}
-                      onChange={(e) => setForm({ ...form, input_unit: e.target.value })}
-                      placeholder="ลบ.ม. / ตร.ม. / ม."
-                    />
+                    <div className="flex flex-wrap gap-2">
+                      <Input
+                        required
+                        value={form.input_unit}
+                        onChange={(e) =>
+                          setForm({ ...form, input_unit: e.target.value })
+                        }
+                        placeholder="ม. / ชุด / ตร.ม."
+                        className="min-w-[8rem] flex-1"
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        {UNIT_PRESETS.map((u) => (
+                          <Button
+                            key={u}
+                            type="button"
+                            size="sm"
+                            variant={
+                              form.input_unit === u ? "default" : "outline"
+                            }
+                            className="h-8 px-2 text-xs"
+                            onClick={() =>
+                              setForm({ ...form, input_unit: u })
+                            }
+                          >
+                            {u}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                    {form.standard_type === "frame" && (
+                      <p className="text-xs text-orange-700">
+                        แนะนำ <b>ม.</b> = ราคาต่อ 1 ม. ช่วง (เลือกที่หน้าหลังคา ×
+                        ความยาว) หรือ <b>ชุด</b> = ต่อ 1 ชุดทรัส
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-2">
                     <Label>เผื่อระดับมาตรฐาน (%)</Label>
@@ -477,28 +1083,44 @@ export default function MasterStandardsPage() {
                       step="0.01"
                       min="0"
                       value={form.waste_percent}
-                      onChange={(e) => setForm({ ...form, waste_percent: e.target.value })}
-                      placeholder="0 = ไม่ใช้ หรือใช้เผื่อรายส่วนประกอบ"
+                      onChange={(e) =>
+                        setForm({ ...form, waste_percent: e.target.value })
+                      }
+                      placeholder="0"
                     />
                     <p className="text-xs text-slate-400">
-                      ประเภท mix แนะนำใส่ 0 แล้วกำหนดเผื่อที่ส่วนประกอบ
+                      ประเภท mix / frame แนะนำ 0 แล้วใส่เผื่อที่ส่วนประกอบ
                     </p>
                   </div>
                   <div className="space-y-2 sm:col-span-2">
-                    <Label>คำอธิบาย</Label>
+                    <Label>คำอธิบาย / การใช้งาน</Label>
                     <Input
                       value={form.description}
-                      onChange={(e) => setForm({ ...form, description: e.target.value })}
-                      placeholder="รายละเอียดเพิ่มเติม"
+                      onChange={(e) =>
+                        setForm({ ...form, description: e.target.value })
+                      }
+                      placeholder={
+                        form.standard_type === "frame"
+                          ? "ใช้กับเพิงแหงน · เลือกที่หน้าหลังคาเป็นวัสดุต่อ ม."
+                          : "รายละเอียดเพิ่มเติม"
+                      }
                     />
                   </div>
                 </div>
                 <div className="flex gap-2">
                   <Button type="submit" disabled={formLoading}>
-                    {formLoading ? "กำลังบันทึก..." : editingId ? "บันทึกการแก้ไข" : "เพิ่มมาตรฐาน"}
+                    {formLoading
+                      ? "กำลังบันทึก..."
+                      : editingId
+                        ? "บันทึกการแก้ไข"
+                        : "เพิ่มมาตรฐาน"}
                   </Button>
                   {editingId && (
-                    <Button type="button" variant="outline" onClick={resetForm}>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={resetForm}
+                    >
                       ยกเลิก
                     </Button>
                   )}
@@ -508,17 +1130,32 @@ export default function MasterStandardsPage() {
           </Card>
         )}
 
-        {/* กรองหมวด */}
-        <div className="flex gap-3 items-center">
-          <Label className="text-sm text-slate-500">กรองหมวด:</Label>
+        {/* กรอง */}
+        <div className="flex flex-wrap items-center gap-3">
+          <Label className="text-sm text-slate-500">หมวด:</Label>
           <select
-            className="border rounded-md h-9 px-3 text-sm"
+            className="h-9 rounded-md border px-3 text-sm"
             value={filterCategory}
             onChange={(e) => setFilterCategory(e.target.value)}
           >
             <option value="ทั้งหมด">ทั้งหมด</option>
             {CATEGORIES.map((c) => (
-              <option key={c} value={c}>{c}</option>
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+          <Label className="text-sm text-slate-500">ประเภท:</Label>
+          <select
+            className="h-9 rounded-md border px-3 text-sm"
+            value={filterType}
+            onChange={(e) => setFilterType(e.target.value)}
+          >
+            <option value="ทั้งหมด">ทั้งหมด</option>
+            {STANDARD_TYPES.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
             ))}
           </select>
           <span className="text-sm text-slate-400">
@@ -535,29 +1172,76 @@ export default function MasterStandardsPage() {
                 key={std.id}
                 className={`cursor-pointer transition-shadow hover:shadow-md ${
                   selectedStandardId === std.id ? "ring-2 ring-blue-500" : ""
-                } ${!std.is_active ? "opacity-50" : ""}`}
+                } ${!std.is_active ? "opacity-50" : ""} ${
+                  std.standard_type === "frame"
+                    ? "border-orange-200"
+                    : ""
+                }`}
                 onClick={() => setSelectedStandardId(std.id)}
               >
                 <CardContent className="pt-4">
-                  <div className="flex justify-between items-start gap-2">
+                  <div className="flex items-start justify-between gap-2">
                     <div>
-                      <p className="font-medium">{std.name}</p>
-                      <p className="text-xs font-mono text-slate-400">{std.code}</p>
-                      <p className="text-sm text-slate-600 mt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium">{std.name}</p>
+                        {std.standard_type === "frame" && (
+                          <span className="rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-medium text-orange-800">
+                            โครง/ทรัส
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-mono text-xs text-slate-400">
+                        {std.code}
+                      </p>
+                      <p className="mt-1 text-sm text-slate-600">
                         {std.category} · {typeLabel(std.standard_type)} · กรอกเป็น{" "}
-                        {std.input_unit}
+                        <b>{std.input_unit}</b>
                       </p>
-                      <p className="text-xs text-slate-400 mt-1">
-                        ส่วนประกอบ {(std.standard_components || []).length} รายการ
-                        {std.waste_percent > 0 ? ` · เผื่อมาตรฐาน ${std.waste_percent}%` : ""}
+                      <p className="mt-1 text-xs text-slate-400">
+                        ส่วนประกอบ {(std.standard_components || []).length}{" "}
+                        รายการ
+                        {std.waste_percent > 0
+                          ? ` · เผื่อมาตรฐาน ${std.waste_percent}%`
+                          : ""}
                       </p>
+                      {std.material_unit_price != null && (
+                        <p className="mt-0.5 text-xs text-slate-600">
+                          วัสดุ{" "}
+                          {Number(std.material_unit_price).toLocaleString(
+                            "th-TH",
+                            { maximumFractionDigits: 2 }
+                          )}{" "}
+                          · ค่าแรง{" "}
+                          {Number(std.labor_unit_price || 0).toLocaleString(
+                            "th-TH",
+                            { maximumFractionDigits: 2 }
+                          )}{" "}
+                          บาท / {std.input_unit}
+                        </p>
+                      )}
+                      {std.exported_item_id && (
+                        <p className="mt-0.5 text-xs text-green-600">
+                          ✓ ส่งออก Master แล้ว — ใช้ที่หน้าหลังคาได้
+                        </p>
+                      )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-2 mt-3" onClick={(e) => e.stopPropagation()}>
-                    <Button size="sm" variant="outline" onClick={() => startEdit(std)}>
+                  <div
+                    className="mt-3 flex flex-wrap gap-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => startEdit(std)}
+                    >
                       แก้ไข
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => toggleActive(std)}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => toggleActive(std)}
+                    >
                       {std.is_active ? "ปิด" : "เปิด"}
                     </Button>
                     <Button
@@ -593,77 +1277,325 @@ export default function MasterStandardsPage() {
             ) : (
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">{selectedStandard.name}</CardTitle>
+                  <CardTitle className="text-base">
+                    {selectedStandard.name}
+                  </CardTitle>
                   <CardDescription>
                     {typeLabel(selectedStandard.standard_type)} · ต่อ 1{" "}
-                    {selectedStandard.input_unit}
+                    <b>{selectedStandard.input_unit}</b>
+                    {selectedStandard.standard_type === "frame" && (
+                      <span className="mt-1 block text-orange-700">
+                        ปริมาณด้านล่าง = ของใช้ต่อ 1{" "}
+                        {selectedStandard.input_unit} (เช่น เหล็ก กก. หรือ ม.
+                        ต่อ 1 ม. ช่วง)
+                      </span>
+                    )}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   {(selectedStandard.standard_components || []).length === 0 ? (
                     <p className="text-sm text-slate-400">ยังไม่มีส่วนประกอบ</p>
                   ) : (
-                    <div className="space-y-2">
-                      {(selectedStandard.standard_components || [])
-                        .sort((a, b) => a.sort_order - b.sort_order)
-                        .map((comp) => (
-                          <div
-                            key={comp.id}
-                            className="border rounded-md p-3 text-sm space-y-1"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <p className="font-medium">
-                                  {comp.master_items?.short_name ||
-                                    comp.master_items?.name ||
-                                    "ไม่พบรายการ"}
-                                </p>
-                                <p className="text-xs text-slate-400">
-                                  {comp.master_items?.code} · {comp.master_items?.unit}
-                                </p>
-                              </div>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="text-red-600 shrink-0"
-                                onClick={() => removeComponent(comp.id)}
-                              >
-                                ลบ
-                              </Button>
+                    <div className="space-y-4">
+                      {groupedComponents.map((group) => (
+                        <div key={group.role || "all"} className="space-y-2">
+                          {group.label && (
+                            <p className="text-xs font-semibold uppercase tracking-wide text-orange-700">
+                              {group.label}
+                            </p>
+                          )}
+                          {group.items.map((comp) => (
+                            <div
+                              key={comp.id}
+                              className="space-y-2 rounded-md border p-3 text-sm"
+                            >
+                              {editingCompId === comp.id ? (
+                                <div className="space-y-3">
+                                  <p className="font-medium">
+                                    {comp.master_items?.short_name ||
+                                      comp.master_items?.name ||
+                                      "ไม่พบรายการ"}
+                                  </p>
+                                  {itemSellMeta(comp.master_items) && (
+                                    <p className="text-[11px] text-slate-500">
+                                      {itemSellMeta(comp.master_items)}
+                                    </p>
+                                  )}
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                      <Label className="text-xs">
+                                        ปริมาณ (ต่อ 1{" "}
+                                        {selectedStandard.input_unit})
+                                      </Label>
+                                      <Input
+                                        type="number"
+                                        step="0.0001"
+                                        value={editCompQty}
+                                        onChange={(e) =>
+                                          setEditCompQty(e.target.value)
+                                        }
+                                      />
+                                      <p className="mt-1 text-[10px] text-slate-400">
+                                        กรอกเป็นหน่วยมาตรฐาน (
+                                        {selectedStandard.input_unit}) ไม่ใช่
+                                        ท่อน/เส้น
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <Label className="text-xs">
+                                        ตัวคูณเผื่อ
+                                      </Label>
+                                      <Input
+                                        type="number"
+                                        step="0.01"
+                                        value={editCompWaste}
+                                        onChange={(e) =>
+                                          setEditCompWaste(e.target.value)
+                                        }
+                                      />
+                                    </div>
+                                  </div>
+                                  {selectedStandard.standard_type ===
+                                    "frame" && (
+                                    <div>
+                                      <Label className="text-xs">
+                                        บทบาทสมาชิก
+                                      </Label>
+                                      <select
+                                        className="h-9 w-full rounded-md border px-3 text-sm"
+                                        value={editCompRole}
+                                        onChange={(e) =>
+                                          setEditCompRole(e.target.value)
+                                        }
+                                      >
+                                        {FRAME_ROLES.map((r) => (
+                                          <option
+                                            key={r.value || "none"}
+                                            value={r.value}
+                                          >
+                                            {r.label}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
+                                  <div>
+                                    <Label className="text-xs">ลักษณะค่า</Label>
+                                    <select
+                                      className="h-9 w-full rounded-md border px-3 text-sm"
+                                      value={
+                                        editCompFixed ? "fixed" : "manual"
+                                      }
+                                      onChange={(e) =>
+                                        setEditCompFixed(
+                                          e.target.value === "fixed"
+                                        )
+                                      }
+                                    >
+                                      <option value="fixed">ตายตัว</option>
+                                      <option value="manual">
+                                        แนะนำ (แก้ได้)
+                                      </option>
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <Label className="text-xs">หมายเหตุ</Label>
+                                    <Input
+                                      value={editCompNote}
+                                      onChange={(e) =>
+                                        setEditCompNote(e.target.value)
+                                      }
+                                    />
+                                  </div>
+                                  <div className="flex gap-2">
+                                    <Button
+                                      size="sm"
+                                      onClick={saveEditComponent}
+                                      disabled={editCompLoading}
+                                    >
+                                      {editCompLoading
+                                        ? "กำลังบันทึก..."
+                                        : "บันทึก"}
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={cancelEditComponent}
+                                    >
+                                      ยกเลิก
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div>
+                                      <p className="font-medium">
+                                        {comp.master_items?.short_name ||
+                                          comp.master_items?.name ||
+                                          "ไม่พบรายการ"}
+                                      </p>
+                                      <p className="text-xs text-slate-400">
+                                        {comp.master_items?.code}
+                                        {parseRoleFromNote(comp.note) && (
+                                          <span className="ml-2 text-orange-600">
+                                            ·{" "}
+                                            {FRAME_ROLE_LABEL[
+                                              parseRoleFromNote(comp.note)
+                                            ] || parseRoleFromNote(comp.note)}
+                                          </span>
+                                        )}
+                                      </p>
+                                      {itemSellMeta(comp.master_items) && (
+                                        <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                                          {itemSellMeta(comp.master_items)}
+                                        </p>
+                                      )}
+                                    </div>
+                                    <div className="flex shrink-0 gap-1">
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() =>
+                                          startEditComponent(comp)
+                                        }
+                                      >
+                                        แก้ไข
+                                      </Button>
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="text-red-600"
+                                        onClick={() =>
+                                          removeComponent(comp.id)
+                                        }
+                                      >
+                                        ลบ
+                                      </Button>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-600">
+                                    <span>
+                                      ปริมาณ:{" "}
+                                      <b>
+                                        {Number(comp.qty_per_unit)}{" "}
+                                        {qtyUnitLabel(
+                                          selectedStandard.input_unit,
+                                          comp.master_items
+                                        )}
+                                      </b>
+                                      <span className="ml-1 text-[11px] font-normal text-slate-400">
+                                        (ต่อ 1 {selectedStandard.input_unit})
+                                      </span>
+                                    </span>
+                                    <span>
+                                      เผื่อ:{" "}
+                                      <b>×{Number(comp.waste_factor)}</b>
+                                    </span>
+                                    <span>
+                                      {comp.is_fixed ? (
+                                        <span className="text-green-700">
+                                          ตายตัว
+                                        </span>
+                                      ) : (
+                                        <span className="text-amber-600">
+                                          แนะนำ (แก้ได้)
+                                        </span>
+                                      )}
+                                    </span>
+                                  </div>
+                                  {stripRoleFromNote(comp.note) && (
+                                    <p className="text-xs text-slate-400">
+                                      หมายเหตุ:{" "}
+                                      {stripRoleFromNote(comp.note)}
+                                    </p>
+                                  )}
+                                </>
+                              )}
                             </div>
-                            <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-600">
-                              <span>
-                                ปริมาณ:{" "}
-                                <b>
-                                  {Number(comp.qty_per_unit)} {comp.master_items?.unit}
-                                </b>
-                              </span>
-                              <span>
-                                เผื่อ: <b>×{Number(comp.waste_factor)}</b>
-                              </span>
-                              <span>
-                                {comp.is_fixed ? (
-                                  <span className="text-green-700">ตายตัว</span>
-                                ) : (
-                                  <span className="text-amber-600">แนะนำ (แก้ได้)</span>
-                                )}
-                              </span>
-                            </div>
-                            {comp.note && (
-                              <p className="text-xs text-slate-400">หมายเหตุ: {comp.note}</p>
-                            )}
-                          </div>
-                        ))}
+                          ))}
+                        </div>
+                      ))}
                     </div>
                   )}
 
+                  {/* สรุปราคา */}
+                  <div className="space-y-2 rounded-md border bg-slate-50 p-3">
+                    <div className="flex justify-between text-sm">
+                      <span className="text-slate-600">
+                        ราคาวัสดุ / 1 {selectedStandard.input_unit}
+                      </span>
+                      <span className="font-medium">
+                        {selectedStandard.material_unit_price != null
+                          ? Number(
+                              selectedStandard.material_unit_price
+                            ).toLocaleString("th-TH", {
+                              minimumFractionDigits: 2,
+                            })
+                          : "-"}{" "}
+                        บาท
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-sm">
+                      <span className="text-slate-600">
+                        ราคาค่าแรง / 1 {selectedStandard.input_unit}
+                      </span>
+                      <span className="font-medium">
+                        {selectedStandard.labor_unit_price != null
+                          ? Number(
+                              selectedStandard.labor_unit_price
+                            ).toLocaleString("th-TH", {
+                              minimumFractionDigits: 2,
+                            })
+                          : "-"}{" "}
+                        บาท
+                      </span>
+                    </div>
+                    {selectedStandard.last_calculated_at && (
+                      <p className="text-xs text-slate-400">
+                        คำนวณล่าสุด:{" "}
+                        {new Date(
+                          selectedStandard.last_calculated_at
+                        ).toLocaleString("th-TH")}
+                      </p>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="mt-2 w-full"
+                      onClick={() => calculatePrice(selectedStandard.id)}
+                    >
+                      คำนวณราคา
+                    </Button>
+                    <Button
+                      size="sm"
+                      className="w-full bg-blue-600 hover:bg-blue-700"
+                      disabled={exportLoading}
+                      onClick={() =>
+                        exportToMasterItems(selectedStandard.id)
+                      }
+                    >
+                      {exportLoading
+                        ? "กำลังส่งออก..."
+                        : selectedStandard.exported_item_id
+                          ? "อัปเดตราคาใน Master วัสดุ"
+                          : "ส่งออกไป Master วัสดุ"}
+                    </Button>
+                    {selectedStandard.exported_item_id && (
+                      <p className="text-center text-xs text-green-600">
+                        ✓ ส่งออกแล้ว — เลือกใช้ที่หน้าหลังคา (วัสดุ ×{" "}
+                        {selectedStandard.input_unit})
+                      </p>
+                    )}
+                  </div>
+
                   {/* เพิ่มส่วนประกอบ */}
-                  <div className="border-t pt-4 space-y-3">
+                  <div className="space-y-3 border-t pt-4">
                     <p className="text-sm font-medium">เพิ่มส่วนประกอบ</p>
                     <div className="space-y-2">
                       <Label>เลือกรายการวัสดุ/ค่าแรง</Label>
                       <select
-                        className="w-full border rounded-md h-9 px-3 text-sm"
+                        className="h-9 w-full rounded-md border px-3 text-sm"
                         value={compItemId}
                         onChange={(e) => setCompItemId(e.target.value)}
                       >
@@ -672,20 +1604,43 @@ export default function MasterStandardsPage() {
                           <option key={item.id} value={item.id}>
                             {item.short_name ? `${item.short_name} — ` : ""}
                             {item.name} ({item.code}) — {item.unit}
+                            {item.item_type === "labor" ? " · ค่าแรง" : ""}
                           </option>
                         ))}
                       </select>
                     </div>
+                    {selectedStandard.standard_type === "frame" && (
+                      <div className="space-y-2">
+                        <Label>บทบาทสมาชิก (จัดกลุ่ม)</Label>
+                        <select
+                          className="h-9 w-full rounded-md border px-3 text-sm"
+                          value={compRole}
+                          onChange={(e) => setCompRole(e.target.value)}
+                        >
+                          {FRAME_ROLES.map((r) => (
+                            <option key={r.value || "none"} value={r.value}>
+                              {r.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-2">
-                        <Label>ปริมาณต่อ 1 {selectedStandard.input_unit}</Label>
+                        <Label>
+                          ปริมาณต่อ 1 {selectedStandard.input_unit}{" "}
+                          <span className="font-normal text-slate-400">
+                            (กรอกเป็น {selectedStandard.input_unit}{" "}
+                            ไม่ใช่ท่อน)
+                          </span>
+                        </Label>
                         <Input
                           type="number"
                           step="0.0001"
                           min="0"
                           value={compQty}
                           onChange={(e) => setCompQty(e.target.value)}
-                          placeholder="เช่น 314"
+                          placeholder={`เช่น 2.00 (= 2 ${selectedStandard.input_unit})`}
                         />
                       </div>
                       <div className="space-y-2">
@@ -696,19 +1651,25 @@ export default function MasterStandardsPage() {
                           min="0"
                           value={compWaste}
                           onChange={(e) => setCompWaste(e.target.value)}
-                          placeholder="1.07"
+                          placeholder="1.05"
                         />
                       </div>
                     </div>
                     <div className="space-y-2">
                       <Label>ลักษณะค่า</Label>
                       <select
-                        className="w-full border rounded-md h-9 px-3 text-sm"
+                        className="h-9 w-full rounded-md border px-3 text-sm"
                         value={compFixed ? "fixed" : "manual"}
-                        onChange={(e) => setCompFixed(e.target.value === "fixed")}
+                        onChange={(e) =>
+                          setCompFixed(e.target.value === "fixed")
+                        }
                       >
-                        <option value="fixed">ตายตัว (ใช้ตาม master)</option>
-                        <option value="manual">แนะนำอย่างเดียว (แก้ตอนโปรเจกต์)</option>
+                        <option value="fixed">
+                          ตายตัว (ใช้ตาม master)
+                        </option>
+                        <option value="manual">
+                          แนะนำอย่างเดียว (แก้ตอนโปรเจกต์)
+                        </option>
                       </select>
                     </div>
                     <div className="space-y-2">
@@ -716,7 +1677,7 @@ export default function MasterStandardsPage() {
                       <Input
                         value={compNote}
                         onChange={(e) => setCompNote(e.target.value)}
-                        placeholder="เช่น ตามจำนวนชั้น / เสริมความแข็งแรง"
+                        placeholder="เช่น จันทัน @1.00 ม. / เหล็กกล่อง 2×1&quot;"
                       />
                     </div>
                     <Button

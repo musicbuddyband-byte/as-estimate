@@ -166,7 +166,7 @@
 @media screen {
   /* พื้นหลังทั้งหน้า */
   body {
-    color: #e7f4ff; /* สีตัวอักษรหลัก */
+    color: #a5b5c2; /* สีตัวอักษรหลัก */
     background:
       radial-gradient(900px 480px at 8% -10%, rgba(70, 210, 255, 0.22), transparent 60%),
       radial-gradient(700px 420px at 100% 0%, rgba(120, 90, 255, 0.2), transparent 55%),
@@ -323,4 +323,65 @@ aside button[class*="bg-blue-6"]:hover * {
   color: #f8fafc !important;
   background-color: #2581eb !important;
 }
+}
+/* ช่องที่ระบบคำนวณให้อัตโนมัติ */
+.input-auto {
+  background-color: #eff6ff; /* ฟ้าอ่อน */
+  border-color: #72b2fc;
+  box-shadow: 0 0 0 2px rgba(0, 217, 255, 0.25);
+}
+
+.input-auto-focus {
+  background-color: #e7f2ff;
+  border-color: #eff6ff81;
+  box-shadow: 0 0 0 3px rgba(1, 238, 255, 0.39);
+  outline: none;
+}
+
+/* ถ้าอยากให้ดู “เรือง” นิดกว่านี้ */
+.input-auto-glow {
+  background-color: #eff6ff;
+  border-color: #93c5fd;
+  box-shadow:
+    0 0 0 1px rgba(59, 130, 246, 0.35),
+    0 0 8px rgba(59, 130, 246, 0.2);
+}
+
+/* ===== MasterSelect Dropdown - Dark Theme ===== */
+[data-master-menu] {
+  background-color: #1e293b !important;      /* สีพื้นหลังทึบ (slate-800) */
+  border: 1px solid #334155 !important;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4) !important;
+  color: #e2e8f0 !important;
+}
+
+/* ช่องค้นหา */
+[data-master-menu] input {
+  background-color: #0f172a !important;
+  border: 1px solid #334155 !important;
+  color: #f1f5f9 !important;
+}
+
+[data-master-menu] input::placeholder {
+  color: #94a3b8 !important;
+}
+
+/* ปุ่มรายการ */
+[data-master-menu] button {
+  color: #e2e8f0 !important;
+  background-color: transparent !important;
+}
+
+/* Hover */
+[data-master-menu] button:hover,
+[data-master-menu] button:focus-visible {
+  background-color: #334155 !important;     /* สี hover ชัดเจน */
+  color: #ffffff !important;
+}
+
+/* รายการที่เลือกอยู่ */
+[data-master-menu] button[data-selected="true"] {
+  background-color: #1e40af !important;     /* สีน้ำเงินเข้ม */
+  color: #ffffff !important;
+  font-weight: 500;
 }
