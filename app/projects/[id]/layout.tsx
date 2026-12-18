@@ -3,8 +3,8 @@ import AppSidebar from "@/components/AppSidebar";
 
 function SidebarFallback() {
   return (
-    <div className="hidden w-64 shrink-0 border-r bg-white lg:block">
-      <div className="p-4 text-sm text-slate-400">กำลังโหลดเมนู...</div>
+    <div className="hidden w-64 shrink-0 border-r border-slate-800 bg-slate-950 lg:block">
+      <div className="p-4 text-sm text-slate-500">กำลังโหลดเมนู...</div>
     </div>
   );
 }
@@ -17,7 +17,7 @@ export default function ProjectLayout({
   params: Promise<{ id: string }>;
 }) {
   return (
-    <div className="flex min-h-screen bg-slate-50">
+    <div className="flex min-h-screen bg-slate-950">
       <Suspense fallback={<SidebarFallback />}>
         <ProjectSidebar params={params} />
       </Suspense>

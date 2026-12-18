@@ -1,3 +1,8 @@
+/**
+ * StairClient.with-report.tsx
+ * สำเนาที่เพิ่ม UI Report แบบ footing (แก้จำนวน + บันทึก BOQ)
+ * ใช้แทน StairClient.tsx เดิม + ต้องใช้ ReportByLevel.enhanced.tsx
+ */
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
@@ -164,7 +169,7 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <div className="space-y-3 rounded-md border border-slate-600 p-3">
+    <div className="space-y-3 rounded-md border border-slate-700 bg-slate-950/40 p-3">
       <p className="text-sm font-medium">{title}</p>
       {children}
     </div>
@@ -262,7 +267,7 @@ function RebarStat({
   meters: number;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-2 rounded-md border bg-slate-50 p-2 text-xs">
+    <div className="grid grid-cols-3 gap-2 rounded-md border border-slate-700 bg-slate-950/60 p-2 text-xs text-slate-200">
       <div>
         <div className="text-slate-400">จำนวนเส้น</div>
         <div className="font-medium tabular-nums">
@@ -311,11 +316,20 @@ export function StairClient({ projectId }: { projectId: string }) {
       amount_mat: number;
       amount_lab: number;
       waste_factor?: number;
+      item_id?: string | null;
+      item_type?: string | null;
+      unit_price?: number | null;
+      quantity_raw?: number;
+      quantity_with_waste?: number;
+      amount_raw?: number;
+      amount_with_waste?: number;
     }[]
   >([]);
-  const [reportWaste, setReportWaste] = useState(false);
+  const [reportWaste, setReportWaste] = useState(true);
   const [reportAsBar, setReportAsBar] = useState(false);
   const [reportLoading, setReportLoading] = useState(false);
+  const [qtyOverrides, setQtyOverrides] = useState<Record<string, string>>({});
+  const [savingReport, setSavingReport] = useState(false);
   const [cloneFromName, setCloneFromName] = useState<string | null>(null);
 
   const set = <K extends keyof StairFormValues>(
@@ -1519,34 +1533,92 @@ land_bar_l_bar_len: f.landBarLBarLen,
 
         for (const p of pair.values()) {
           const w =
-            useWaste && p.waste_factor && p.waste_factor > 0
-              ? p.waste_factor
-              : 1;
-          let qty = p.quantity * w;
+            p.waste_factor && p.waste_factor > 0 ? p.waste_factor : 1;
+          const qtyRaw = p.quantity;
+          const qtyWaste = p.quantity * w;
+          const amtMatRaw = p.amount_mat;
+          const amtMatWaste = p.amount_mat * w;
+          const amtLab = p.amount_lab;
+          // แสดงตาม waste toggle (asBar แปลงตอน render ผ่าน barFromKg ถ้าต้องการ)
+          const showQty = useWaste ? qtyWaste : qtyRaw;
+          const showMat = useWaste ? amtMatWaste : amtMatRaw;
           let unit = p.unit;
-          const amountMat = p.amount_mat * w;
-          const amountLab = p.amount_lab;
-
+          let qty = showQty;
           if (useAsBar) {
             const converted = toBarQty(qty, unit, p.unit_weight, 10);
             qty = converted.qty;
             unit = converted.unit;
           }
-
-          out.push({
-            level_name: level,
-            item_name: p.item_name,
-            item_code: p.item_code,
-            unit,
-            quantity: qty,
-            amount_mat: amountMat,
-            amount_lab: amountLab,
-            waste_factor: p.waste_factor,
-          });
+          const price =
+            qtyRaw > 0 ? (amtMatRaw + amtLab) / qtyRaw : 0;
+          // แยกวัสดุ / ค่าแรงเป็นแถวถ้ามีทั้งคู่
+          if (amtMatRaw > 0 || qtyRaw > 0) {
+            out.push({
+              level_name: level,
+              item_name: p.item_name,
+              item_code: p.item_code,
+              unit,
+              quantity: qty,
+              amount_mat: showMat,
+              amount_lab: 0,
+              waste_factor: p.waste_factor,
+              item_id: p.item_id,
+              item_type: "material",
+              unit_price: qtyRaw > 0 ? amtMatRaw / qtyRaw : 0,
+              quantity_raw: qtyRaw,
+              quantity_with_waste: qtyWaste,
+              amount_raw: amtMatRaw,
+              amount_with_waste: amtMatWaste,
+            });
+          }
+          if (amtLab > 0) {
+            out.push({
+              level_name: level,
+              item_name: p.item_name + " (ค่าแรง)",
+              item_code: p.item_code,
+              unit: p.unit,
+              quantity: useWaste ? qtyWaste : qtyRaw,
+              amount_mat: 0,
+              amount_lab: amtLab,
+              waste_factor: p.waste_factor,
+              item_id: p.item_id,
+              item_type: "labor",
+              unit_price: qtyRaw > 0 ? amtLab / qtyRaw : 0,
+              quantity_raw: qtyRaw,
+              quantity_with_waste: qtyWaste,
+              amount_raw: amtLab,
+              amount_with_waste: amtLab,
+            });
+          }
         }
       }
 
-      setReportRows(out);
+      // รวมซ้ำข้ามชิ้นงานตามชั้น+item
+      const merged = new Map<string, (typeof out)[number]>();
+      for (const r of out) {
+        const k = `${r.level_name}|${r.item_id || ""}|${r.item_name}|${r.unit}|${r.item_type || "material"}`;
+        const cur = merged.get(k);
+        if (!cur) {
+          merged.set(k, { ...r });
+        } else {
+          cur.quantity += r.quantity;
+          cur.amount_mat += r.amount_mat;
+          cur.amount_lab += r.amount_lab;
+          cur.quantity_raw = (cur.quantity_raw || 0) + (r.quantity_raw || 0);
+          cur.quantity_with_waste =
+            (cur.quantity_with_waste || 0) + (r.quantity_with_waste || 0);
+          cur.amount_raw = (cur.amount_raw || 0) + (r.amount_raw || 0);
+          cur.amount_with_waste =
+            (cur.amount_with_waste || 0) + (r.amount_with_waste || 0);
+        }
+      }
+      setReportRows(
+        Array.from(merged.values()).sort((a, b) => {
+          const lv = a.level_name.localeCompare(b.level_name, "th");
+          if (lv !== 0) return lv;
+          return a.item_name.localeCompare(b.item_name, "th");
+        })
+      );
     } catch (e) {
       console.error(e);
       setReportRows([]);
@@ -1555,10 +1627,177 @@ land_bar_l_bar_len: f.landBarLBarLen,
     }
   };
 
+  const reportRowKey = (r: {
+    level_name?: string;
+    item_id?: string | null;
+    item_name: string;
+    unit: string;
+    item_type?: string | null;
+  }) =>
+    `${r.level_name || "-"}|${r.item_id || ""}|${r.item_name}|${r.unit}|${r.item_type || "material"}`;
+
+  const setReportQty = (
+    r: {
+      level_name?: string;
+      item_id?: string | null;
+      item_name: string;
+      unit: string;
+      item_type?: string | null;
+    },
+    value: string
+  ) => {
+    const key = reportRowKey(r);
+    setQtyOverrides((prev) => {
+      const next = { ...prev };
+      if (value.trim() === "") delete next[key];
+      else next[key] = value;
+      try {
+        localStorage.setItem(
+          `struct_qty_ov_${projectId}_stair`,
+          JSON.stringify(next)
+        );
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
+  const clearAllReportQty = () => {
+    setQtyOverrides({});
+    try {
+      localStorage.removeItem(`struct_qty_ov_${projectId}_stair`);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  /** บันทึกจำนวนที่แก้กลับ payload ของ project_stair_results */
+  const handleSaveReportToBoq = async () => {
+    const keys = Object.keys(qtyOverrides).filter(
+      (k) => qtyOverrides[k] != null && String(qtyOverrides[k]).trim() !== ""
+    );
+    if (keys.length === 0) {
+      alert("ยังไม่ได้แก้จำนวนรายการใด");
+      return;
+    }
+    if (
+      !confirm(
+        `บันทึกจำนวนที่แก้ ${keys.length} รายการกลับฐานข้อมูล?\nจะอัปเดต payload ของผลคำนวณบันได`
+      )
+    )
+      return;
+
+    setSavingReport(true);
+    try {
+      const supabase = createClient();
+      const { data: results, error } = await supabase
+        .from("project_stair_results")
+        .select("id, input_id, payload")
+        .eq("project_id", projectId);
+      if (error) {
+        alert("โหลดผลไม่สำเร็จ: " + error.message);
+        setSavingReport(false);
+        return;
+      }
+
+      let updated = 0;
+      for (const res of results || []) {
+        const payload = res.payload as Record<string, unknown> | null;
+        if (!payload) continue;
+        const resultRows = Array.isArray(payload.result_rows)
+          ? [...(payload.result_rows as Record<string, unknown>[])]
+          : null;
+        if (!resultRows || resultRows.length === 0) continue;
+
+        let changed = false;
+        // รวมตาม key แล้วกระจายสัดส่วน
+        const groups = new Map<string, number[]>();
+        resultRows.forEach((row, idx) => {
+          const level = String(row.level_name || "-");
+          const key = reportRowKey({
+            level_name: level,
+            item_id: (row.item_id as string) || null,
+            item_name: String(row.item_name || ""),
+            unit: String(row.unit || ""),
+            item_type: String(row.item_type || "material"),
+          });
+          // labor name may have " (ค่าแรง)" suffix in report — also match without
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key)!.push(idx);
+        });
+
+        for (const key of keys) {
+          const targetQty = Number(qtyOverrides[key]);
+          if (!Number.isFinite(targetQty) || targetQty < 0) continue;
+          // ลอง key ตรง และ key ที่ตัด " (ค่าแรง)"
+          let idxs = groups.get(key) || [];
+          if (idxs.length === 0) {
+            // fallback: match by item_name without suffix
+            for (const [gk, gidxs] of groups) {
+              if (gk === key) idxs = gidxs;
+            }
+          }
+          if (idxs.length === 0) continue;
+          const sumRaw = idxs.reduce(
+            (s, i) => s + (Number(resultRows[i].quantity_raw) || 0),
+            0
+          );
+          for (const i of idxs) {
+            const row = resultRows[i];
+            const price = Number(row.unit_price) || 0;
+            let newRaw: number;
+            let newWaste: number;
+            if (sumRaw > 0) {
+              const share = (Number(row.quantity_raw) || 0) / sumRaw;
+              newRaw = targetQty * share;
+              const wf =
+                (Number(row.quantity_raw) || 0) > 0
+                  ? (Number(row.quantity_with_waste) || 0) /
+                    (Number(row.quantity_raw) || 1)
+                  : 1;
+              newWaste = newRaw * wf;
+            } else {
+              newRaw = targetQty / idxs.length;
+              newWaste = newRaw;
+            }
+            row.quantity_raw = Number(newRaw.toFixed(4));
+            row.quantity_with_waste = Number(newWaste.toFixed(4));
+            row.amount_raw = Number((newRaw * price).toFixed(2));
+            row.amount_with_waste = Number((newWaste * price).toFixed(2));
+            changed = true;
+          }
+        }
+
+        if (changed) {
+          const { error: upErr } = await supabase
+            .from("project_stair_results")
+            .update({
+              payload: { ...payload, result_rows: resultRows },
+            })
+            .eq("id", res.id);
+          if (!upErr) updated += 1;
+        }
+      }
+
+      clearAllReportQty();
+      await loadReport({ waste: reportWaste, asBar: reportAsBar });
+      alert(`บันทึกแล้ว ${updated} ชิ้นงาน — เปิด BOQ รวมเพื่อดูมูลค่าใหม่`);
+    } catch (e) {
+      console.error(e);
+      alert("บันทึกไม่สำเร็จ");
+    } finally {
+      setSavingReport(false);
+    }
+  };
+
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50">
-        <p className="text-slate-500">กำลังโหลด...</p>
+      <div className="flex min-h-screen items-center justify-center bg-slate-950">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-pulse rounded-full border-2 border-sky-500/40 border-t-sky-400" />
+          <p className="text-sm text-slate-400">กำลังโหลด...</p>
+        </div>
       </div>
     );
   }
@@ -1567,65 +1806,73 @@ land_bar_l_bar_len: f.landBarLBarLen,
     Math.sqrt(form.stepGoing ** 2 + form.stepRiser ** 2) * form.stepQty;
 
   return (
-    <div className="flex min-h-screen bg-slate-50">
+    <div className="flex min-h-screen bg-slate-950 text-slate-100">
 
 
       <div className="min-w-0 flex-1">
-        <header className="sticky top-0 z-10 border-b bg-white">
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 pl-16 lg:pl-4">
-            <div>
-              <h1 className="text-lg font-semibold text-slate-800">
-                คำนวณบันได
-              </h1>
-              <p className="text-xs text-slate-400">{projectName}</p>
-            </div>
-            <div className="flex gap-2">
+        <header className="sticky top-0 z-20 border-b border-slate-800/60 bg-slate-950/85 backdrop-blur-md">
+          <div className="mx-auto max-w-7xl space-y-3 px-4 py-3">
+            <div className="flex items-center gap-3">
               <Button
+                variant="outline"
                 size="sm"
-                variant={tab === "add" ? "default" : "outline"}
-                onClick={() => setTab("add")}
+                className="border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white"
+                onClick={() => router.push(`/projects/${projectId}/structure`)}
               >
-                Add Data
+                ← โครงสร้าง
               </Button>
-                            <Button
-                size="sm"
-                variant={tab === "check" ? "default" : "outline"}
-                onClick={() => {
-                  setTab("check");
-                  if (form.id) {
-                    setCheckId(form.id);
-                    void handleRefreshForId(form.id);
+              <div>
+                <h1 className="text-lg font-semibold tracking-tight text-white">
+                  บันได
+                </h1>
+                <p className="text-xs text-slate-400">{projectName}</p>
+              </div>
+            </div>
+            <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900/80 p-1">
+              {(
+                [
+                  { key: "add" as const, label: "Add Data" },
+                  { key: "check" as const, label: "Check Data" },
+                  { key: "report" as const, label: "Report" },
+                ] as const
+              ).map((t) => (
+                <Button
+                  key={t.key}
+                  size="sm"
+                  variant="ghost"
+                  className={
+                    tab === t.key
+                      ? "bg-sky-600 text-white hover:bg-sky-500 hover:text-white"
+                      : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                   }
-                }}
-              >
-                Check Data
-              </Button>
-                            <Button
-                size="sm"
-                variant={tab === "report" ? "default" : "outline"}
-                onClick={() => {
-                  setTab("report");
-                  void loadReport();
-                }}
-              >
-                Report
-              </Button>
+                  onClick={() => {
+                    setTab(t.key);
+                    if (t.key === "check" && form.id) {
+                      setCheckId(form.id);
+                      void handleRefreshForId(form.id);
+                    }
+                    if (t.key === "report") void loadReport();
+                  }}
+                >
+                  {t.label}
+                </Button>
+              ))}
             </div>
           </div>
         </header>
 
-        <main className="mx-auto max-w-6xl space-y-4 px-4 py-6">
+        <main className="mx-auto max-w-7xl space-y-4 px-4 py-6">
           {message && (
-            <div className="rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-800">
+            <div className="rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-sm text-sky-200">
               {message}
             </div>
           )}
 
           {tab === "add" && (
            <div className="grid gap-4 lg:grid-cols-[220px_1fr_360px]">
-                           <Card className="h-fit">
+                           <Card className="h-fit border-slate-800 bg-slate-900/70 text-slate-100">
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-base">รายการบันได</CardTitle>
+                  <CardTitle className="text-base text-slate-100">รายการบันได</CardTitle>
                   <CardDescription>{savedList.length} รายการ</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2">
@@ -1652,7 +1899,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                   </div>
 
                   {cloneFromName && (
-                    <p className="rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-800">
+                    <p className="rounded-md bg-amber-500/15 px-2 py-1.5 text-xs text-amber-200 ring-1 ring-amber-500/30">
                       กำลังสร้างสำเนาจาก「{cloneFromName}」— เปลี่ยนชื่อแล้วกดบันทึก
                     </p>
                   )}
@@ -1668,7 +1915,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         key={row.id}
                         className={`flex items-center gap-1 rounded-md border px-2 py-2 text-sm ${
                           form.id === row.id
-                            ? "border-blue-300 bg-blue-50"
+                            ? "border-sky-500/50 bg-sky-500/20 text-sky-100 shadow-sm shadow-sky-900/20"
                             : "border-slate-200 bg-white"
                         }`}
                       >
@@ -1686,7 +1933,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         </button>
                         <button
                           type="button"
-                          className="shrink-0 text-xs text-red-600"
+                          className="shrink-0 text-xs text-red-400"
                           onClick={() => handleDelete(row.id)}
                         >
                           ลบ
@@ -1698,9 +1945,9 @@ land_bar_l_bar_len: f.landBarLBarLen,
               </Card>
 
               <div className="space-y-4">             
-                <Card>
+                <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
                   <CardHeader>
-                    <CardTitle className="text-base">ข้อมูลทั่วไป</CardTitle>
+                    <CardTitle className="text-base text-slate-100">ข้อมูลทั่วไป</CardTitle>
                   </CardHeader>
                   <CardContent className="grid gap-3 sm:grid-cols-2">
                     <Field label="ชื่อชิ้นงาน">
@@ -1712,7 +1959,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                     </Field>
                     <Field label="ชั้น">
                       <select
-                        className="h-9 w-full rounded-md border px-3 text-sm"
+                        className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                         value={form.floorLabel}
                         onChange={(e) => set("floorLabel", e.target.value)}
                       >
@@ -1727,9 +1974,9 @@ land_bar_l_bar_len: f.landBarLBarLen,
                 </Card>
 
                 {/* ชานพัก */}
-                <Card>
+                <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
                   <CardHeader>
-                    <CardTitle className="text-base">ชานพัก</CardTitle>
+                    <CardTitle className="text-base text-slate-100">ชานพัก</CardTitle>
                     <CardDescription>
                       ก×ย×น×จ · ไม้แบบ ก×ย×จ · ค้ำ ก×ย×อัตรา×จ
                     </CardDescription>
@@ -1989,9 +2236,9 @@ land_bar_l_bar_len: f.landBarLBarLen,
                 </Card>
 
                 {/* ขั้นบันได */}
-                <Card>
+                <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
                   <CardHeader>
-                    <CardTitle className="text-base">ขั้นบันได</CardTitle>
+                    <CardTitle className="text-base text-slate-100">ขั้นบันได</CardTitle>
                     <CardDescription>
                       ระบุจำนวนขั้น 1 ช่วง (ไม่นับชานพัก) · ใช้จำนวนช่วงท้องเป็นตัวคูณ
                     </CardDescription>
@@ -2088,7 +2335,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         </div>
                         <Field label="จำนวนจุด">
                           <select
-                            className="h-9 w-full rounded-md border px-3 text-sm"
+                            className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                             value={form.stepNosePoints}
                             onChange={(e) =>
                               set(
@@ -2270,7 +2517,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         />
                         <Field label="เงื่อนไขช่วง">
                           <select
-                            className="h-9 w-full rounded-md border px-3 text-sm"
+                            className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                             value={form.stepL3AllFlights ? "all" : "first"}
                             onChange={(e) =>
                               set(
@@ -2417,9 +2664,9 @@ land_bar_l_bar_len: f.landBarLBarLen,
                 </Card>
 
                 {/* ท้องบันได */}
-                <Card>
+                <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
                   <CardHeader>
-                    <CardTitle className="text-base">ท้องบันได</CardTitle>
+                    <CardTitle className="text-base text-slate-100">ท้องบันได</CardTitle>
                     <CardDescription>
                       ยาวลาด Auto = √(ลูกนอน² + ลูกตั้ง²) × จำนวนขั้น ≈{" "}
                       {softLenPreview.toFixed(3)} ม.
@@ -2685,9 +2932,9 @@ land_bar_l_bar_len: f.landBarLBarLen,
               </div>
             {/* ===== คอลัมน์ขวา: คู่มือ SVG ===== */}
               <aside className="space-y-3 lg:sticky lg:top-20 lg:self-start">
-  <Card>
+  <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
     <CardHeader className="pb-2">
-      <CardTitle className="text-base">คู่มือ</CardTitle>
+      <CardTitle className="text-base text-slate-100">คู่มือ</CardTitle>
       <CardDescription>คลิกภาพเพื่อขยาย</CardDescription>
     </CardHeader>
     <CardContent className="space-y-3">
@@ -2711,7 +2958,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
         <figure key={g.src} className="space-y-1">
           <button
             type="button"
-            className="block w-full overflow-hidden rounded-md border bg-white transition hover:ring-2 hover:ring-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="block w-full overflow-hidden rounded-md border border-slate-700 bg-slate-900 transition hover:ring-2 hover:ring-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
             onClick={() => setGuideOpen(g.src)}
             title="คลิกเพื่อขยาย"
           >
@@ -2735,9 +2982,9 @@ land_bar_l_bar_len: f.landBarLBarLen,
 
                   {tab === "check" && (
             <div className="space-y-4">
-              <Card>
+              <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
                 <CardHeader>
-                  <CardTitle className="text-base">Check Data</CardTitle>
+                  <CardTitle className="text-base text-slate-100">Check Data</CardTitle>
                   <CardDescription>
                     เลือกชิ้นงานแล้วกด Refresh
                   </CardDescription>
@@ -2746,7 +2993,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                   <div className="flex-1 space-y-1">
                     <Label>ชิ้นงาน</Label>
                     <select
-                      className="h-9 w-full rounded-md border px-3 text-sm"
+                      className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                       value={checkId}
                       onChange={(e) => {
                         const id = e.target.value;
@@ -2773,7 +3020,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                 </CardContent>
               </Card>
 
-              <Card>
+              <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
                 <CardContent className="pt-4">
                   {results.length === 0 ? (
                     <p className="py-8 text-center text-sm text-slate-400">
@@ -2788,32 +3035,29 @@ land_bar_l_bar_len: f.landBarLBarLen,
           )}
 
            {tab === "report" && (
-  <div className="space-y-3">
-    {reportLoading ? (
-      <p className="py-8 text-center text-sm text-slate-400">
-        กำลังโหลดรายงาน...
-      </p>
-    ) : (
-      <ReportByLevel
-        title="Report — บันได"
-        rows={reportRows}
-        waste={reportWaste}
-        onWasteChange={(v) => {
-          setReportWaste(v);
-          void loadReport({ waste: v, asBar: reportAsBar });
-        }}
-        onReload={() =>
-          loadReport({ waste: reportWaste, asBar: reportAsBar })
-        }
-        reportAsBar={reportAsBar}
-        onReportAsBarChange={(v) => {
-          setReportAsBar(v);
-          void loadReport({ waste: reportWaste, asBar: v });
-        }}
-        barFromKg={undefined}
-      />
-    )}
-  </div>
+  <ReportByLevel
+    title="สรุป — บันได"
+    rows={reportRows}
+    waste={reportWaste}
+    onWasteChange={(v) => {
+      setReportWaste(v);
+      void loadReport({ waste: v, asBar: reportAsBar });
+    }}
+    onReload={() => loadReport({ waste: reportWaste, asBar: reportAsBar })}
+    reportAsBar={reportAsBar}
+    onReportAsBarChange={(v) => {
+      setReportAsBar(v);
+      void loadReport({ waste: reportWaste, asBar: v });
+    }}
+    barFromKg={undefined}
+    loading={reportLoading}
+    qtyOverrides={qtyOverrides}
+    rowKey={reportRowKey}
+    onQtyChange={setReportQty}
+    onClearOverrides={clearAllReportQty}
+    onSaveToBoq={handleSaveReportToBoq}
+    saving={savingReport}
+  />
 )}
         </main>
         {/* Lightbox ขยายภาพคู่มือ */}

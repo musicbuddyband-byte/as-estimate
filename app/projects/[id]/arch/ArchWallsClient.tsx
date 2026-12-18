@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import MasterSelect from "@/components/MasterSelect";
+import ArchSummaryPanel from "@/components/report/ArchSummaryPanel";
 import {
   DEFAULT_LINTEL_SIDE_OPTS,
   DEFAULT_OPENING_PARTS,
@@ -106,6 +107,8 @@ export default function ArchWallsClient({ projectId, basePath }: Props) {
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [viewTab, setViewTab] = useState<"list" | "summary">("list");
+  const [qtyOverrides, setQtyOverrides] = useState<Record<string, string>>({});
+  const [savingReport, setSavingReport] = useState(false);
 
   const materials = useMemo(
     () =>
@@ -615,7 +618,103 @@ export default function ArchWallsClient({ projectId, basePath }: Props) {
         })
       : "—";
 
-  if (loading) {
+
+  useEffect(() => {
+    if (viewTab !== "summary") return;
+    try {
+      const raw = localStorage.getItem(`arch_qty_ov_${projectId}_walls`);
+      if (raw) setQtyOverrides(JSON.parse(raw) as Record<string, string>);
+    } catch { /* ignore */ }
+  }, [viewTab, projectId]);
+
+  const setReportQty = (key: string, value: string) => {
+    setQtyOverrides((prev) => {
+      const next = { ...prev };
+      if (value.trim() === "") delete next[key];
+      else next[key] = value;
+      try {
+        localStorage.setItem(
+          `arch_qty_ov_${projectId}_walls`,
+          JSON.stringify(next)
+        );
+      } catch { /* ignore */ }
+      return next;
+    });
+  };
+
+  const clearAllReportQty = () => {
+    setQtyOverrides({});
+    try {
+      localStorage.removeItem(`arch_qty_ov_${projectId}_walls`);
+    } catch { /* ignore */ }
+  };
+
+  const handleSaveReportToBoq = async () => {
+    setSavingReport(true);
+    try {
+      const supabase = createClient();
+      await supabase
+        .from("project_boq_entries")
+        .delete()
+        .eq("project_id", projectId)
+        .eq("source", "arch_walls");
+
+      const lines = summaryRows
+        .map((r) => {
+          const ov = qtyOverrides[r.key];
+          const qty =
+            ov != null && String(ov).trim() !== "" && Number.isFinite(Number(ov))
+              ? Number(ov)
+              : r.qty;
+          if (!(qty > 0)) return null;
+          const price = Number(r.unitPrice) || 0;
+          const amount = qty * price;
+          return {
+            project_id: projectId,
+            source: "arch_walls",
+            major: "arch",
+            level_name: (r as { level?: string }).level || "-",
+            group_name: "ผนัง",
+            item_id: null as string | null,
+            item_code: r.code || null,
+            item_name: r.itemName,
+            item_type: r.kind,
+            unit: r.unit,
+            quantity_raw: Number(qty.toFixed(4)),
+            quantity_with_waste: Number(qty.toFixed(4)),
+            unit_price: price,
+            amount_raw: Number(amount.toFixed(2)),
+            amount_with_waste: Number(amount.toFixed(2)),
+            sort_order: 0,
+            calculated_at: new Date().toISOString(),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x != null);
+
+      if (lines.length > 0) {
+        const { error } = await supabase
+          .from("project_boq_entries")
+          .insert(lines);
+        if (error) throw error;
+      }
+      alert(
+        `บันทึก BOQ แล้ว ${lines.length} รายการ (ผนัง) — เปิดหน้า BOQ รวมเพื่อดู`
+      );
+    } catch (e: unknown) {
+      console.error(e);
+      const msg =
+        e && typeof e === "object" && "message" in e
+          ? String((e as { message?: string }).message)
+          : e instanceof Error
+            ? e.message
+            : "unknown";
+      alert("บันทึก BOQ ไม่สำเร็จ: " + msg);
+    } finally {
+      setSavingReport(false);
+    }
+  };
+
+    if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-400">
         กำลังโหลด...
@@ -2461,204 +2560,29 @@ export default function ArchWallsClient({ projectId, basePath }: Props) {
         )}
 
         {viewTab === "summary" && (
-          <div className="space-y-4">
-            {/* แถบสรุปเงินใหญ่ */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="rounded-2xl border border-sky-500/25 bg-gradient-to-br from-sky-500/10 via-slate-900 to-slate-900 p-4">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-medium text-sky-400">ค่าวัสดุ</p>
-                  <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-300">
-                    {kpi.matRows} รายการ
-                  </span>
-                </div>
-                <p className="mt-2 text-2xl font-bold tabular-nums tracking-tight text-sky-200">
-                  {fmtMoney(kpi.matAmount)}
-                </p>
-              </div>
-              <div className="rounded-2xl border border-amber-500/25 bg-gradient-to-br from-amber-500/10 via-slate-900 to-slate-900 p-4">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-medium text-amber-400">ค่าแรง</p>
-                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-300">
-                    {kpi.labRows} รายการ
-                  </span>
-                </div>
-                <p className="mt-2 text-2xl font-bold tabular-nums tracking-tight text-amber-200">
-                  {fmtMoney(kpi.labAmount)}
-                </p>
-              </div>
-              <div className="rounded-2xl border border-white/10 bg-gradient-to-br from-white/10 via-slate-900 to-slate-900 p-4">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-medium text-slate-300">รวมทั้งสิ้น</p>
-                  <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-slate-400">
-                    BOQ
-                  </span>
-                </div>
-                <p className="mt-2 text-2xl font-bold tabular-nums tracking-tight text-white">
-                  {fmtMoney(kpi.totalAmount)}
-                </p>
-              </div>
-            </div>
-
-            {summaryRows.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/50 px-4 py-14 text-center">
-                <p className="text-sm text-slate-400">
-                  ยังไม่มีรายการ — เลือก Master วัสดุ/ค่าแรงในรายการผิวงาน
-                </p>
-              </div>
-            ) : (
-              <>
-                {(
-                  [
-                    {
-                      kind: "material" as const,
-                      title: "ค่าวัสดุ",
-                      badge: "วัสดุ",
-                      badgeClass:
-                        "border-sky-500/40 bg-sky-500/10 text-sky-300",
-                      total: kpi.matAmount,
-                      totalClass: "text-sky-300",
-                    },
-                    {
-                      kind: "labor" as const,
-                      title: "ค่าแรง",
-                      badge: "แรง",
-                      badgeClass:
-                        "border-amber-500/40 bg-amber-500/10 text-amber-300",
-                      total: kpi.labAmount,
-                      totalClass: "text-amber-300",
-                    },
-                  ] as const
-                ).map((sec) => {
-                  const rows = summaryRows.filter((r) => r.kind === sec.kind);
-                  if (rows.length === 0) return null;
-                  return (
-                    <div
-                      key={sec.kind}
-                      className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/90 shadow-lg shadow-black/20"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/40 px-4 py-3">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${sec.badgeClass}`}
-                          >
-                            {sec.badge}
-                          </span>
-                          <p className="text-sm font-medium text-white">
-                            {sec.title}
-                          </p>
-                          <span className="text-[11px] text-slate-500">
-                            {rows.length} รายการ
-                          </span>
-                        </div>
-                        <p
-                          className={`text-sm font-semibold tabular-nums ${sec.totalClass}`}
-                        >
-                          {fmtMoney(sec.total)}
-                        </p>
-                      </div>
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-sm">
-                          <thead>
-                            <tr className="border-b border-slate-800/60 text-left text-[11px] text-slate-500">
-                              <th className="px-4 py-2.5 font-medium">รายการ</th>
-                              <th className="px-3 py-2.5 font-medium">กลุ่ม</th>
-                              <th className="px-3 py-2.5 text-right font-medium">
-                                จำนวน
-                              </th>
-                              <th className="px-3 py-2.5 font-medium">หน่วย</th>
-                              <th className="px-3 py-2.5 text-right font-medium">
-                                ราคา/หน่วย
-                              </th>
-                              <th className="px-3 py-2.5 text-right font-medium">
-                                เป็นเงิน
-                              </th>
-                              <th className="px-3 py-2.5 font-medium">แผง</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {rows.map((r) => (
-                              <tr
-                                key={r.key}
-                                className="border-b border-slate-800/50 transition hover:bg-slate-800/30"
-                              >
-                                <td className="px-4 py-2.5">
-                                  <div className="font-medium text-slate-100">
-                                    {r.itemName}
-                                  </div>
-                                  <div className="text-[11px] text-slate-500">
-                                    {r.label}
-                                    {r.code ? ` · ${r.code}` : ""}
-                                  </div>
-                                </td>
-                                <td className="px-3 py-2.5 text-slate-400">
-                                  {r.group}
-                                </td>
-                                <td className="px-3 py-2.5 text-right tabular-nums text-slate-200">
-                                  {r.qty.toFixed(2)}
-                                </td>
-                                <td className="px-3 py-2.5 text-slate-400">
-                                  {r.unit}
-                                </td>
-                                <td className="px-3 py-2.5 text-right tabular-nums text-slate-400">
-                                  {r.unitPrice > 0
-                                    ? fmtMoney(r.unitPrice)
-                                    : "—"}
-                                </td>
-                                <td className="px-3 py-2.5 text-right tabular-nums font-medium text-slate-100">
-                                  {r.amount > 0 ? fmtMoney(r.amount) : "—"}
-                                </td>
-                                <td className="px-3 py-2.5 text-[11px] text-slate-500">
-                                  {r.panel}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                          <tfoot>
-                            <tr className="bg-slate-950/50">
-                              <td
-                                colSpan={5}
-                                className="px-4 py-3 text-right text-xs font-medium text-slate-400"
-                              >
-                                รวม{sec.title}
-                              </td>
-                              <td
-                                className={`px-3 py-3 text-right text-sm font-bold tabular-nums ${sec.totalClass}`}
-                              >
-                                {fmtMoney(sec.total)}
-                              </td>
-                              <td />
-                            </tr>
-                          </tfoot>
-                        </table>
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {/* แถวรวมท้าย */}
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-700 bg-slate-900 px-5 py-4">
-                  <div>
-                    <p className="text-xs text-slate-500">
-                      รวมจากทุกแผง · พร้อมส่ง BOQ
-                    </p>
-                    <p className="mt-0.5 text-sm text-slate-400">
-                      วัสดุ {fmtMoney(kpi.matAmount)}
-                      <span className="mx-2 text-slate-600">+</span>
-                      ค่าแรง {fmtMoney(kpi.labAmount)}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[11px] uppercase tracking-wider text-slate-500">
-                      ยอดรวม
-                    </p>
-                    <p className="text-2xl font-bold tabular-nums text-white">
-                      {fmtMoney(kpi.totalAmount)}
-                    </p>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
+          <ArchSummaryPanel
+            title="สรุป — ผนัง"
+            description="รวมจากทุกแผง · วัสดุและค่าแรง · แก้จำนวนแล้วบันทึกไปยัง BOQ ได้ · สไตล์ Report ฐานราก"
+            rows={summaryRows.map((r) => ({
+              key: r.key,
+              item_name: r.itemName,
+              item_code: r.code,
+              group: r.group || r.label || "อื่นๆ",
+              unit: r.unit,
+              quantity: r.qty,
+              unit_price: r.unitPrice,
+              amount: r.amount,
+              item_type: r.kind,
+              meta: r.panel,
+            }))}
+            emptyText="ยังไม่มีรายการ — เลือก Master วัสดุ/ค่าแรงในรายการผิวงาน"
+            onReload={() => void load()}
+            qtyOverrides={qtyOverrides}
+            onQtyChange={(row: { key: string }, value: string) => setReportQty(row.key, value)}
+            onClearOverrides={clearAllReportQty}
+            onSaveToBoq={handleSaveReportToBoq}
+            saving={savingReport}
+          />
         )}
       </main>
     </div>

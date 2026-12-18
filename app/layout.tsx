@@ -13,8 +13,10 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AS Estimate",
-  description: "ระบบถอดปริมาณและประมาณราคาก่อสร้าง",
+  title: "Smart Cost Code · SCC",
+  description:
+    "ระบบถอดปริมาณและประมาณราคาก่อสร้าง — โครงสร้าง สถาปัตย์ ไฟฟ้า สุขาภิบาล · ส่งเข้า BOQ",
+  applicationName: "Smart Cost Code",
 };
 
 export default function RootLayout({
@@ -25,9 +27,11 @@ export default function RootLayout({
   return (
     <html
       lang="th"
-     className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="flex min-h-full flex-col bg-slate-950 text-slate-100">
+        {children}
+      </body>
     </html>
   );
 }

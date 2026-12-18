@@ -404,13 +404,13 @@ function MasterSelect({
       <button
         ref={btnRef}
         type="button"
-        className="w-full border rounded-md h-9 px-3 text-sm text-left bg-white flex items-center justify-between gap-2"
+        className="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-slate-700 bg-slate-950 px-3 text-left text-sm text-slate-100"
         onClick={() => {
           if (open) closePanel();
           else openPanel();
         }}
       >
-        <span className={selected ? "text-slate-800 truncate" : "text-slate-400 truncate"}>
+        <span className={selected ? "text-slate-100 truncate" : "text-slate-400 truncate"}>
           {selected ? selected.label : placeholder}
         </span>
         <span className="text-slate-400 text-xs shrink-0">{open ? "▲" : "▼"}</span>
@@ -421,7 +421,7 @@ function MasterSelect({
         createPortal(
           <div
             ref={panelRef}
-            className="fixed z-[9999] rounded-md border bg-white shadow-lg"
+            className="fixed z-[9999] rounded-md border border-slate-700 bg-slate-900 shadow-xl shadow-black/40"
             style={{
               top: pos.top,
               left: pos.left,
@@ -431,7 +431,7 @@ function MasterSelect({
             <div className="p-2 border-b">
               <input
                 autoFocus
-                className="w-full border rounded-md h-8 px-2 text-sm"
+                className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 px-2 text-sm text-slate-100"
                 placeholder="พิมพ์ค้นหา..."
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
@@ -442,7 +442,7 @@ function MasterSelect({
               {allowEmpty && (
                 <button
                   type="button"
-                  className="w-full text-left px-3 py-2 text-sm text-slate-500 hover:bg-slate-50"
+                  className="w-full text-left px-3 py-2 text-sm text-slate-500 hover:bg-slate-800"
                   onClick={() => {
                     onChange("");
                     closePanel();
@@ -455,8 +455,8 @@ function MasterSelect({
                 <button
                   key={i.id}
                   type="button"
-                  className={`w-full text-left px-3 py-2 text-sm hover:bg-blue-50 ${
-                    i.id === value ? "bg-blue-50 text-blue-800" : ""
+                  className={`w-full text-left px-3 py-2 text-sm hover:bg-sky-500/15 ${
+                    i.id === value ? "bg-sky-500/20 text-sky-200" : ""
                   }`}
                   onClick={() => {
                     onChange(i.id);
@@ -467,7 +467,7 @@ function MasterSelect({
                 </button>
               ))}
               {filtered.length === 0 && (
-                <p className="px-3 py-2 text-xs text-slate-400">ไม่พบรายการ</p>
+                <p className="px-3 py-2 text-xs text-slate-500">ไม่พบรายการ</p>
               )}
             </div>
           </div>,
@@ -500,6 +500,8 @@ export default function FootingClient({ projectId }: { projectId: string }) {
   const [reportRows, setReportRows] = useState<ResultRow[]>([]);
   const [reportWaste, setReportWaste] = useState(true);
   const [reportAsBar, setReportAsBar] = useState(false);
+  const [qtyOverrides, setQtyOverrides] = useState<Record<string, string>>({});
+  const [savingReport, setSavingReport] = useState(false);
   const [loadingReport, setLoadingReport] = useState(false);
 
   /* Preview */
@@ -1561,8 +1563,11 @@ function calcRebarLength(
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <p className="text-slate-500">กำลังโหลด...</p>
+      <div className="flex min-h-screen items-center justify-center bg-slate-950">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-pulse rounded-full border-2 border-sky-500/40 border-t-sky-400" />
+          <p className="text-sm text-slate-400">กำลังโหลด...</p>
+        </div>
       </div>
     );
   }
@@ -1740,51 +1745,197 @@ function calcRebarLength(
     return groups;
   })();
 
+  const reportRowKey = (r: {
+    level_name?: string;
+    item_id?: string | null;
+    item_name: string;
+    unit: string;
+    item_type: string;
+  }) =>
+    `${r.level_name || "ชั้นที่ 1"}|${r.item_id || ""}|${r.item_name}|${r.unit}|${r.item_type}`;
+
+  const reportQtyOf = (r: ResultRow & { level_name?: string }) => {
+    const key = reportRowKey(r);
+    const ov = qtyOverrides[key];
+    if (ov != null && String(ov).trim() !== "" && Number.isFinite(Number(ov))) {
+      return Number(ov);
+    }
+    return reportWaste ? r.quantity_with_waste : r.quantity_raw;
+  };
+
+  const reportAmtOf = (r: ResultRow & { level_name?: string }) => {
+    const key = reportRowKey(r);
+    const ov = qtyOverrides[key];
+    if (ov != null && String(ov).trim() !== "" && Number.isFinite(Number(ov))) {
+      return Number(ov) * (Number(r.unit_price) || 0);
+    }
+    return reportWaste ? r.amount_with_waste : r.amount_raw;
+  };
+
+  const reportIsOverridden = (r: ResultRow & { level_name?: string }) => {
+    const key = reportRowKey(r);
+    const ov = qtyOverrides[key];
+    return ov != null && String(ov).trim() !== "" && Number.isFinite(Number(ov));
+  };
+
+  const setReportQty = (r: ResultRow & { level_name?: string }, value: string) => {
+    const key = reportRowKey(r);
+    setQtyOverrides((prev) => {
+      const next = { ...prev };
+      if (value.trim() === "") delete next[key];
+      else next[key] = value;
+      try {
+        localStorage.setItem(`struct_qty_ov_${projectId}_footing`, JSON.stringify(next));
+      } catch { /* ignore */ }
+      return next;
+    });
+  };
+
+  const clearAllReportQty = () => {
+    setQtyOverrides({});
+    try { localStorage.removeItem(`struct_qty_ov_${projectId}_footing`); } catch { /* ignore */ }
+  };
+
+  const handleSaveReportToBoq = async () => {
+    const keys = Object.keys(qtyOverrides).filter(
+      (k) => qtyOverrides[k] != null && String(qtyOverrides[k]).trim() !== ""
+    );
+    if (keys.length === 0) {
+      alert("ยังไม่ได้แก้จำนวนรายการใด");
+      return;
+    }
+    if (!confirm(`บันทึกจำนวนที่แก้ ${keys.length} รายการกลับฐานข้อมูล?\nBOQ จะดึงค่าใหม่เมื่อเปิดหน้า BOQ`)) return;
+    setSavingReport(true);
+    try {
+      const supabase = createClient();
+      const { data: els } = await supabase
+        .from("project_structure_elements")
+        .select("id")
+        .eq("project_id", projectId)
+        .eq("category", "footing");
+      const ids = (els || []).map((e) => e.id);
+      if (!ids.length) {
+        alert("ไม่พบชิ้นงาน");
+        setSavingReport(false);
+        return;
+      }
+      const { data: allRows } = await supabase
+        .from("project_footing_results")
+        .select("*")
+        .in("element_id", ids);
+
+      type DbRow = {
+        id?: string;
+        level_name?: string;
+        item_id?: string | null;
+        item_name?: string;
+        unit?: string;
+        item_type?: string;
+        quantity_raw?: number;
+        quantity_with_waste?: number;
+        unit_price?: number;
+      };
+      const groups = new Map<string, DbRow[]>();
+      for (const r of (allRows || []) as DbRow[]) {
+        const level = r.level_name || "ชั้นที่ 1";
+        const key = `${level}|${r.item_id || ""}|${r.item_name}|${r.unit}|${r.item_type}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key)!.push(r);
+      }
+      let updated = 0;
+      for (const key of keys) {
+        const targetQty = Number(qtyOverrides[key]);
+        if (!Number.isFinite(targetQty) || targetQty < 0) continue;
+        const rows = groups.get(key) || [];
+        const sumRaw = rows.reduce((s, r) => s + (Number(r.quantity_raw) || 0), 0);
+        for (const r of rows) {
+          if (!r.id) continue;
+          const price = Number(r.unit_price) || 0;
+          let newRaw: number;
+          let newWaste: number;
+          if (sumRaw > 0) {
+            const share = (Number(r.quantity_raw) || 0) / sumRaw;
+            newRaw = targetQty * share;
+            const wf =
+              (Number(r.quantity_raw) || 0) > 0
+                ? (Number(r.quantity_with_waste) || 0) / (Number(r.quantity_raw) || 1)
+                : 1;
+            newWaste = newRaw * wf;
+          } else {
+            newRaw = targetQty / Math.max(rows.length, 1);
+            newWaste = newRaw;
+          }
+          const { error } = await supabase
+            .from("project_footing_results")
+            .update({
+              quantity_raw: Number(newRaw.toFixed(4)),
+              quantity_with_waste: Number(newWaste.toFixed(4)),
+              amount_raw: Number((newRaw * price).toFixed(2)),
+              amount_with_waste: Number((newWaste * price).toFixed(2)),
+              calculated_at: new Date().toISOString(),
+            })
+            .eq("id", r.id);
+          if (!error) updated += 1;
+        }
+      }
+      await loadReport();
+      alert(`บันทึกแล้ว ${updated} แถว — เปิด BOQ รวมเพื่อดูมูลค่าใหม่`);
+    } catch (e) {
+      console.error(e);
+      alert("บันทึกไม่สำเร็จ");
+    } finally {
+      setSavingReport(false);
+    }
+  };
+
   const totalMaterial = visibleReport
     .filter((r) => r.item_type === "material")
-    .reduce(
-      (s, r) => s + (reportWaste ? r.amount_with_waste : r.amount_raw),
-      0
-    );
+    .reduce((s, r) => s + reportAmtOf(r), 0);
 
   const totalLabor = visibleReport
     .filter((r) => r.item_type === "labor")
-    .reduce(
-      (s, r) => s + (reportWaste ? r.amount_with_waste : r.amount_raw),
-      0
-    );
+    .reduce((s, r) => s + reportAmtOf(r), 0);
     
-  const tabs: { key: TabKey; label: string }[] = [
+  const tabs:
+
+
+ { key: TabKey; label: string }[] = [
     { key: "add", label: "Add Data" },
     { key: "check", label: "Check Data" },
     { key: "report", label: "Report" },
   ];
 
   return (
-       <div className="min-h-screen bg-slate-50 flex">
+       <div className="min-h-screen bg-slate-950 text-slate-100 flex">
       
       <div className="flex-1 min-w-0">
-      <header className="bg-white border-b sticky top-0 z-10">
+      <header className="sticky top-0 z-20 border-b border-slate-800/60 bg-slate-950/85 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 py-3 space-y-3">
           <div className="flex items-center gap-3">
             <Button
               variant="outline"
               size="sm"
+              className="border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white"
               onClick={() => router.push(`/projects/${projectId}/structure`)}
             >
               ← โครงสร้าง
             </Button>
             <div>
-              <h1 className="text-lg font-semibold text-slate-800">ฐานราก</h1>
+              <h1 className="text-lg font-semibold tracking-tight text-white">ฐานราก</h1>
               <p className="text-xs text-slate-400">{project?.name}</p>
             </div>
           </div>
-          <div className="flex gap-2">
+          <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900/80 p-1">
             {tabs.map((t) => (
               <Button
                 key={t.key}
                 size="sm"
-                variant={tab === t.key ? "default" : "outline"}
+                variant="ghost"
+                className={
+                  tab === t.key
+                    ? "bg-sky-600 text-white hover:bg-sky-500 hover:text-white"
+                    : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                }
                 onClick={() => setTab(t.key)}
               >
                 {t.label}
@@ -1798,10 +1949,10 @@ function calcRebarLength(
  {tab === "add" && (
   <div className="grid gap-4 lg:grid-cols-[200px_minmax(260px,320px)_1fr]">
     {/* รายการชิ้นงาน */}
-    <Card className="h-fit">
+    <Card className="h-fit border-slate-800 bg-slate-900/70 text-slate-100">
       <CardHeader className="pb-2">
-        <CardTitle className="text-base">ชิ้นงาน</CardTitle>
-        <CardDescription>{elements.length} รายการ</CardDescription>
+        <CardTitle className="text-base text-slate-100">ชิ้นงาน</CardTitle>
+        <CardDescription className="text-slate-500">{elements.length} รายการ</CardDescription>
       </CardHeader>
             <CardContent className="space-y-2">
         <div className="flex gap-2">
@@ -1836,15 +1987,15 @@ function calcRebarLength(
               onClick={() => loadElementDetail(el.id)}
               className={`w-full rounded-md border px-3 py-2 text-left text-sm ${
                 selectedId === el.id
-                  ? "border-blue-300 bg-blue-50"
-                  : "bg-white"
+                  ? "border-sky-500/50 bg-sky-500/20 text-sky-100 shadow-sm shadow-sky-900/20"
+                  : "border-slate-800 bg-slate-950/80 text-slate-300 hover:border-slate-600 hover:bg-slate-900 hover:text-slate-100"
               }`}
             >
               {el.name}
             </button>
           ))}
           {elements.length === 0 && (
-            <p className="py-4 text-center text-xs text-slate-400">
+            <p className="py-4 text-center text-xs text-slate-500">
               ยังไม่มีชิ้นงาน
             </p>
           )}
@@ -1853,10 +2004,10 @@ function calcRebarLength(
     </Card>
 
     {/* แบบสด */}
-    <Card className="h-fit lg:sticky lg:top-20">
+    <Card className="h-fit lg:sticky lg:top-24">
       <CardHeader className="pb-2">
-        <CardTitle className="text-base">แบบฐานราก</CardTitle>
-        <CardDescription>เปลี่ยนตามค่าที่กรอก</CardDescription>
+        <CardTitle className="text-base text-slate-100">แบบฐานราก</CardTitle>
+        <CardDescription className="text-slate-500">เปลี่ยนตามค่าที่กรอก</CardDescription>
       </CardHeader>
       <CardContent>
         <FootingPreview
@@ -1876,12 +2027,12 @@ function calcRebarLength(
 
     {/* ฟอร์มจริง */}
     <div className="space-y-4">
-      <Card>
+      <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
         <CardHeader>
-          <CardTitle className="text-base">
+          <CardTitle className="text-base text-slate-100">
             {selectedId ? "แก้ไขฐานราก" : "ฐานรากใหม่"}
           </CardTitle>
-          <CardDescription>กลุ่ม 1 — ข้อมูลพื้นฐาน</CardDescription>
+          <CardDescription className="text-slate-500">กลุ่ม 1 — ข้อมูลพื้นฐาน</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1 sm:col-span-2">
@@ -1898,7 +2049,7 @@ function calcRebarLength(
   <select
     value={footingType}
     onChange={(e) => handleFootingTypeChange(e.target.value as "pile" | "normal")}
-    className="w-full rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm text-white"
+    className="w-full rounded-xl border border-slate-700/80 bg-slate-950/40 bg-slate-800 px-3 py-2 text-sm text-white"
   >
     <option value="pile">เสาเข็ม</option>
     <option value="normal">ฐานแผ่</option>
@@ -1914,7 +2065,7 @@ function calcRebarLength(
     const p = e.target.value as FootingPreset;
     setPreset(p);
   }}
-  className="w-full rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm text-white"
+  className="w-full rounded-xl border border-slate-700/80 bg-slate-950/40 bg-slate-800 px-3 py-2 text-sm text-white"
 >
     {FOOTING_PRESETS
       .filter((p) =>
@@ -1969,10 +2120,10 @@ function calcRebarLength(
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
         <CardHeader>
-          <CardTitle className="text-base">กลุ่ม 2 — วัสดุ</CardTitle>
-          <CardDescription>Dropdown จาก Master · ติ๊กเฉพาะที่ใช้</CardDescription>
+          <CardTitle className="text-base text-slate-100">กลุ่ม 2 — วัสดุ</CardTitle>
+          <CardDescription className="text-slate-500">Dropdown จาก Master · ติ๊กเฉพาะที่ใช้</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-1">
@@ -2268,7 +2419,7 @@ function calcRebarLength(
                   }
                   placeholder="-- รายการค่าแรงขุดดิน --"
                 />
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-400">
                   ขนาดหลุมขุด (แยกจากขนาดฐาน)
                 </p>
                 <div className="grid grid-cols-3 gap-2">
@@ -2334,15 +2485,15 @@ function calcRebarLength(
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
         <CardHeader>
-          <CardTitle className="text-base">กลุ่ม 3 — เหล็กเสริม</CardTitle>
-          <CardDescription>
+          <CardTitle className="text-base text-slate-100">กลุ่ม 3 — เหล็กเสริม</CardTitle>
+          <CardDescription className="text-slate-500">
             A บน · B ล่าง · C รัด · D ตะแกรง — ค่าแรงเลือกครั้งเดียวด้านบน
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="space-y-1 border rounded-md p-3 bg-slate-50">
+          <div className="space-y-1 border rounded-md p-3 bg-slate-900/80">
             <Label>ค่าแรงงานเหล็ก (A–D รวม) — เลือกครั้งเดียว</Label>
             <MasterSelect
               items={optsRebarLab}
@@ -2471,7 +2622,7 @@ function calcRebarLength(
               </select>
 
               <select
-                className="w-full border rounded-md h-9 px-3 text-sm"
+                className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                 value={row.orientation}
                 onChange={(e) =>
                   updateRebarField(
@@ -2538,7 +2689,7 @@ function calcRebarLength(
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <Label className="text-xs text-slate-500">จำนวนเส้น</Label>
+              <Label className="text-xs text-slate-400">จำนวนเส้น</Label>
               <Input
                 type="number"
                 step="0.01"
@@ -2558,7 +2709,7 @@ function calcRebarLength(
               />
             </div>
             <div>
-              <Label className="text-xs text-slate-500">ยาว/ท่อน (ม.)</Label>
+              <Label className="text-xs text-slate-400">ยาว/ท่อน (ม.)</Label>
               <Input
                 type="number"
                 step="0.0001"
@@ -2618,10 +2769,10 @@ function calcRebarLength(
 
                 {tab === "check" && (
           <div className="space-y-4">
-            <Card>
+            <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
               <CardHeader>
-                <CardTitle className="text-base">Check Data</CardTitle>
-                <CardDescription>
+                <CardTitle className="text-base text-slate-100">Check Data</CardTitle>
+                <CardDescription className="text-slate-500">
                   เลือกชิ้นงานแล้วกด Refresh เพื่อคำนวณจากข้อมูลที่บันทึกใน Add
                 </CardDescription>
               </CardHeader>
@@ -2629,7 +2780,7 @@ function calcRebarLength(
                 <div className="flex-1 space-y-1">
                   <Label>ชิ้นงาน</Label>
                   <select
-                    className="w-full border rounded-md h-9 px-3 text-sm"
+                    className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                     value={checkElementId}
                     onChange={async (e) => {
                       const id = e.target.value;
@@ -2654,10 +2805,10 @@ function calcRebarLength(
               </CardContent>
             </Card>
 
-            <Card>
+            <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base">ผลคำนวณ</CardTitle>
-                <CardDescription>
+                <CardTitle className="text-base text-slate-100">ผลคำนวณ</CardTitle>
+                <CardDescription className="text-slate-500">
                   ปริมาณดิบ / เผื่อเสียหาย · ราคา snapshot ตอน Refresh
                 </CardDescription>
               </CardHeader>
@@ -2670,7 +2821,7 @@ function calcRebarLength(
                   <div className="overflow-x-auto">
                                     <table className="w-full text-sm min-w-[720px]">
                       <thead>
-                        <tr className="border-b text-left text-slate-500">
+                        <tr className="border-b border-slate-800 text-left text-slate-400">
                           <th className="py-2 pr-2">รายการ</th>
                           <th className="py-2 pr-2">ที่มา</th>
                           <th className="py-2 pr-2 text-right">ปริมาณ</th>
@@ -2684,7 +2835,7 @@ function calcRebarLength(
                                             <tbody>
                         {checkGrouped.map((g) => (
   <Fragment key={g.label}>
-    <tr className="bg-slate-50">
+    <tr className="bg-slate-900/80">
                               <td
                                 colSpan={8}
                                 className="py-1.5 pl-2 text-xs font-semibold text-sky-600"
@@ -2697,12 +2848,12 @@ function calcRebarLength(
                               return (
                                 <tr
                                   key={`${g.label}-${i}`}
-                                  className="border-b border-slate-100"
+                                  className="border-b border-slate-800/60"
                                 >
                                   <td className="py-2 pr-2 pl-3">
                                     {r.item_name}
                                   </td>
-                                  <td className="py-2 pr-2 text-xs text-slate-400">
+                                  <td className="py-2 pr-2 text-xs text-slate-500">
                                     {r.source}
                                   </td>
                                   <td className="py-2 pr-2 text-right">
@@ -2772,19 +2923,20 @@ function calcRebarLength(
         )}
 
                 {tab === "report" && (
-          <div className="space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Report — ฐานราก</CardTitle>
-                <CardDescription>
-                  รวมทุกชิ้นงาน · ซ่อนค่า 0 · สลับเผื่อ / หน่วยที่นี่ที่เดียว
+          <div className="space-y-5">
+            <Card className="border-slate-700 bg-slate-900 text-slate-50">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-white">สรุป — ฐานราก</CardTitle>
+                <CardDescription className="text-slate-400">
+                  รวมทุกชิ้นงาน · สลับเผื่อเสียหาย / เทียบเส้น
                 </CardDescription>
               </CardHeader>
-              <CardContent className="flex flex-wrap gap-3 items-center">
-                <div className="flex gap-2">
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     size="sm"
                     variant={reportWaste ? "outline" : "default"}
+                    className={!reportWaste ? "bg-sky-600 hover:bg-sky-500" : "border-slate-600"}
                     onClick={() => setReportWaste(false)}
                   >
                     ไม่เผื่อ
@@ -2792,150 +2944,198 @@ function calcRebarLength(
                   <Button
                     size="sm"
                     variant={reportWaste ? "default" : "outline"}
+                    className={reportWaste ? "bg-sky-600 hover:bg-sky-500" : "border-slate-600"}
                     onClick={() => setReportWaste(true)}
                   >
                     เผื่อเสียหาย
                   </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-slate-600 text-slate-200"
+                    onClick={loadReport}
+                    disabled={loadingReport}
+                  >
+                    {loadingReport ? "กำลังโหลด..." : "รีโหลด"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-slate-600 text-slate-200"
+                    onClick={clearAllReportQty}
+                    disabled={Object.keys(qtyOverrides).length === 0}
+                  >
+                    รีเซ็ตจำนวนจากระบบ
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="bg-emerald-600 text-white hover:bg-emerald-500"
+                    onClick={() => void handleSaveReportToBoq()}
+                    disabled={savingReport || Object.keys(qtyOverrides).length === 0}
+                  >
+                    {savingReport ? "กำลังบันทึก..." : "บันทึกไปยัง BOQ"}
+                  </Button>
+                  <label className="ml-1 flex items-center gap-2 text-sm text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={reportAsBar}
+                      onChange={(e) => setReportAsBar(e.target.checked)}
+                    />
+                    แสดงเทียบเป็นเส้น
+                  </label>
                 </div>
 
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={reportAsBar}
-                    onChange={(e) => setReportAsBar(e.target.checked)}
-                  />
-                  แสดงเทียบเป็นเส้น (ถ้ามีข้อมูล Master)
-                </label>
-
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={loadReport}
-                  disabled={loadingReport}
-                >
-                  {loadingReport ? "กำลังโหลด..." : "รีโหลด"}
-                </Button>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <div className="rounded-xl bg-slate-800 p-4">
+                    <p className="text-xs text-slate-400">รายการ</p>
+                    <p className="text-2xl font-semibold">{visibleReport.length}</p>
+                  </div>
+                  <div className="rounded-xl bg-emerald-900/40 p-4 ring-1 ring-emerald-500/30">
+                    <p className="text-xs text-emerald-300/80">ค่าวัสดุ</p>
+                    <p className="text-xl font-semibold tabular-nums text-emerald-300">
+                      {totalMaterial.toLocaleString("th-TH", { maximumFractionDigits: 0 })}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-amber-900/30 p-4 ring-1 ring-amber-500/30">
+                    <p className="text-xs text-amber-300/80">ค่าแรง</p>
+                    <p className="text-xl font-semibold tabular-nums text-amber-200">
+                      {totalLabor.toLocaleString("th-TH", { maximumFractionDigits: 0 })}
+                    </p>
+                    <p className="mt-1 text-[10px] text-slate-500">
+                      รวม {(totalMaterial + totalLabor).toLocaleString("th-TH", { maximumFractionDigits: 0 })} บาท
+                    </p>
+                  </div>
+                </div>
               </CardContent>
             </Card>
 
-            <Card>
-              <CardContent className="pt-4">
+            <Card className="border-slate-700 bg-slate-900 text-slate-50">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base text-white">รายการวัสดุ · ค่าแรง</CardTitle>
+                <CardDescription className="text-slate-400">
+                  ราคา snapshot ตอน Refresh
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
                 {loadingReport ? (
-                  <p className="text-sm text-slate-400 text-center py-8">กำลังโหลด...</p>
+                  <p className="py-8 text-center text-sm text-slate-400">กำลังโหลด...</p>
                 ) : visibleReport.length === 0 ? (
-                  <p className="text-sm text-slate-400 text-center py-8">
+                  <p className="py-8 text-center text-sm text-slate-400">
                     ยังไม่มีข้อมูล — ไป Check แล้ว Refresh ทีละชิ้นงานก่อน
                   </p>
                 ) : (
-                                    <div className="overflow-x-auto">
-                    <table className="w-full text-sm min-w-[800px]">
+                  <div className="overflow-x-auto rounded-lg border border-slate-700">
+                    <table className="w-full min-w-[800px] text-sm">
                       <thead>
-                        <tr className="border-b text-left text-slate-500">
-                          <th className="py-2 pr-2">รายการ</th>
-                          <th className="py-2 pr-2">ประเภท</th>
-                          <th className="py-2 pr-2 text-right">จำนวน</th>
-                          <th className="py-2 pr-2">หน่วย</th>
+                        <tr className="border-b border-slate-700 bg-slate-800 text-slate-400">
+                          <th className="px-3 py-2 text-left">รายการ</th>
+                          <th className="px-3 py-2 text-left">ประเภท</th>
+                          <th className="px-3 py-2 text-right">จำนวน</th>
+                          <th className="px-3 py-2 text-left">หน่วย</th>
                           {reportAsBar && (
-                            <th className="py-2 pr-2 text-right">เทียบเส้น</th>
+                            <th className="px-3 py-2 text-right">เทียบเส้น</th>
                           )}
-                          <th className="py-2 pr-2 text-right">ราคาวัสดุ</th>
-                          <th className="py-2 pr-2 text-right">ราคาค่าแรง</th>
-                          <th className="py-2 pr-2 text-right">เงินวัสดุ</th>
-                          <th className="py-2 text-right">เงินค่าแรง</th>
+                          <th className="px-3 py-2 text-right">ราคาวัสดุ</th>
+                          <th className="px-3 py-2 text-right">ราคาค่าแรง</th>
+                          <th className="px-3 py-2 text-right">เงินวัสดุ</th>
+                          <th className="px-3 py-2 text-right">เงินค่าแรง</th>
                         </tr>
                       </thead>
                       <tbody>
                         {visibleReport.map((r, i) => {
-                          const qty = reportWaste
+                          const qtyAuto = reportWaste
                             ? r.quantity_with_waste
                             : r.quantity_raw;
-                          const amt = reportWaste
-                            ? r.amount_with_waste
-                            : r.amount_raw;
+                          const qty = reportQtyOf(r);
+                          const amt = reportAmtOf(r);
+                          const overridden = reportIsOverridden(r);
                           const isMat = r.item_type === "material";
-                          const priceMat = isMat ? r.unit_price : 0;
-                          const priceLab = isMat ? 0 : r.unit_price;
-                          const amtMat = isMat ? amt : 0;
-                          const amtLab = isMat ? 0 : amt;
                           const bars = reportAsBar ? barFromKg(r, qty) : null;
-
                           return (
-                            <tr key={i} className="border-b border-slate-100">
-                              <td className="py-2 pr-2">
+                            <tr key={i} className="border-b border-slate-800">
+                              <td className="px-3 py-2">
                                 <div>{r.item_name}</div>
                                 {r.item_code && (
-                                  <div className="text-xs text-slate-400">
+                                  <div className="text-xs text-slate-500">
                                     {r.item_code}
                                   </div>
                                 )}
                               </td>
-                              <td className="py-2 pr-2 text-xs">
-                                {isMat ? "วัสดุ" : "ค่าแรง"}
+                              <td className="px-3 py-2">
+                                <span className={isMat ? "text-sky-400" : "text-violet-400"}>
+                                  {isMat ? "วัสดุ" : "ค่าแรง"}
+                                </span>
                               </td>
-                              <td className="py-2 pr-2 text-right">
-                                {qty.toLocaleString()}
+                              <td className="px-3 py-2 text-right">
+                                <div className="inline-flex flex-col items-end gap-0.5">
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={
+                                      overridden
+                                        ? qtyOverrides[reportRowKey(r)]
+                                        : String(Math.round(qty * 1000) / 1000)
+                                    }
+                                    onChange={(e) => setReportQty(r, e.target.value)}
+                                    className={`h-8 w-24 rounded border bg-slate-900 px-2 text-right text-sm tabular-nums ${
+                                      overridden
+                                        ? "border-amber-500 text-amber-200"
+                                        : "border-slate-600 text-slate-100"
+                                    }`}
+                                  />
+                                  {overridden && (
+                                    <button
+                                      type="button"
+                                      className="text-[10px] text-sky-400 hover:underline"
+                                      onClick={() => setReportQty(r, "")}
+                                    >
+                                      รีเซ็ต ({qtyAuto.toLocaleString()})
+                                    </button>
+                                  )}
+                                </div>
                               </td>
-                              <td className="py-2 pr-2">{r.unit}</td>
+                              <td className="px-3 py-2 text-slate-400">{r.unit}</td>
                               {reportAsBar && (
-                                <td className="py-2 pr-2 text-right text-slate-500">
-                                  {bars != null
-                                    ? `${bars.toFixed(2)} เส้น`
-                                    : "—"}
+                                <td className="px-3 py-2 text-right text-slate-500">
+                                  {bars != null ? `${bars.toFixed(2)} เส้น` : "—"}
                                 </td>
                               )}
-                              <td className="py-2 pr-2 text-right">
-                                {priceMat.toLocaleString()}
+                              <td className="px-3 py-2 text-right tabular-nums">
+                                {(isMat ? r.unit_price : 0).toLocaleString()}
                               </td>
-                              <td className="py-2 pr-2 text-right">
-                                {priceLab.toLocaleString()}
+                              <td className="px-3 py-2 text-right tabular-nums">
+                                {(isMat ? 0 : r.unit_price).toLocaleString()}
                               </td>
-                              <td className="py-2 pr-2 text-right">
-                                {amtMat.toLocaleString()}
+                              <td className="px-3 py-2 text-right tabular-nums text-sky-300/90">
+                                {(isMat ? amt : 0).toLocaleString()}
                               </td>
-                              <td className="py-2 text-right">
-                                {amtLab.toLocaleString()}
+                              <td className="px-3 py-2 text-right tabular-nums text-violet-300/90">
+                                {(isMat ? 0 : amt).toLocaleString()}
                               </td>
                             </tr>
                           );
                         })}
-                      </tbody>
-                      <tfoot>
-                        <tr className="border-t font-medium">
-                          <td
-                            colSpan={reportAsBar ? 7 : 6}
-                            className="py-2 text-right"
-                          >
-                            รวมวัสดุ
+                        <tr className="bg-slate-800/80 font-semibold">
+                          <td className="px-3 py-3" colSpan={reportAsBar ? 7 : 6}>
+                            รวมทั้งสิ้น
                           </td>
-                          <td className="py-2 pr-2 text-right">
+                          <td className="px-3 py-3 text-right tabular-nums text-sky-300">
                             {totalMaterial.toLocaleString()}
                           </td>
-                          <td className="py-2 text-right">0</td>
-                        </tr>
-                        <tr className="font-medium">
-                          <td
-                            colSpan={reportAsBar ? 7 : 6}
-                            className="py-2 text-right"
-                          >
-                            รวมค่าแรง
-                          </td>
-                          <td className="py-2 pr-2 text-right">0</td>
-                          <td className="py-2 text-right">
+                          <td className="px-3 py-3 text-right tabular-nums text-violet-300">
                             {totalLabor.toLocaleString()}
                           </td>
                         </tr>
-                        <tr className="font-semibold">
-                          <td
-                            colSpan={reportAsBar ? 7 : 6}
-                            className="py-2 text-right"
-                          >
-                            รวมทั้งหมด
+                        <tr className="bg-amber-950/40 font-semibold">
+                          <td className="px-3 py-3" colSpan={reportAsBar ? 7 : 6}>
+                            รวมวัสดุ + ค่าแรง
                           </td>
-                          <td colSpan={2} className="py-2 text-right">
+                          <td className="px-3 py-3 text-right tabular-nums text-amber-300" colSpan={2}>
                             {(totalMaterial + totalLabor).toLocaleString()}
                           </td>
                         </tr>
-                      </tfoot>
+                      </tbody>
                     </table>
                   </div>
                 )}
@@ -2943,6 +3143,7 @@ function calcRebarLength(
             </Card>
           </div>
         )}
+
       </main>
     </div>
     </div>

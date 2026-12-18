@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import MasterSelect from "@/components/MasterSelect";
+import ArchSummaryPanel from "@/components/report/ArchSummaryPanel";
 import {
   DEFAULT_OPENING_PARTS,
   type OpeningItem,
@@ -79,6 +80,8 @@ export default function ArchOpeningsClient({ projectId, basePath }: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | OpeningKind>("all");
   const [viewTab, setViewTab] = useState<"list" | "summary">("list");
+  const [qtyOverrides, setQtyOverrides] = useState<Record<string, string>>({});
+  const [savingReport, setSavingReport] = useState(false);
 
   const materials = useMemo(
     () =>
@@ -355,7 +358,104 @@ export default function ArchOpeningsClient({ projectId, basePath }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, saving]);
 
-  if (loading) {
+
+  useEffect(() => {
+    if (viewTab !== "summary") return;
+    try {
+      const raw = localStorage.getItem(`arch_qty_ov_${projectId}_openings`);
+      if (raw) setQtyOverrides(JSON.parse(raw) as Record<string, string>);
+    } catch { /* ignore */ }
+  }, [viewTab, projectId]);
+
+  const setReportQty = (key: string, value: string) => {
+    setQtyOverrides((prev) => {
+      const next = { ...prev };
+      if (value.trim() === "") delete next[key];
+      else next[key] = value;
+      try {
+        localStorage.setItem(
+          `arch_qty_ov_${projectId}_openings`,
+          JSON.stringify(next)
+        );
+      } catch { /* ignore */ }
+      return next;
+    });
+  };
+
+  const clearAllReportQty = () => {
+    setQtyOverrides({});
+    try {
+      localStorage.removeItem(`arch_qty_ov_${projectId}_openings`);
+    } catch { /* ignore */ }
+  };
+
+  const handleSaveReportToBoq = async () => {
+    setSavingReport(true);
+    try {
+      const supabase = createClient();
+      // ลบรายการ arch เดิมของ source นี้
+      await supabase
+        .from("project_boq_entries")
+        .delete()
+        .eq("project_id", projectId)
+        .eq("source", "arch_openings");
+
+      const lines = summaryRows
+        .map((r) => {
+          const ov = qtyOverrides[r.key];
+          const qty =
+            ov != null && String(ov).trim() !== "" && Number.isFinite(Number(ov))
+              ? Number(ov)
+              : r.qty;
+          if (!(qty > 0)) return null;
+          const price = Number(r.unitPrice) || 0;
+          const amount = qty * price;
+          return {
+            project_id: projectId,
+            source: "arch_openings",
+            major: "arch",
+            level_name: "-",
+            group_name: "ประตู·หน้าต่าง",
+            item_id: null as string | null,
+            item_code: r.code || null,
+            item_name: r.itemName,
+            item_type: r.kind,
+            unit: r.unit,
+            quantity_raw: Number(qty.toFixed(4)),
+            quantity_with_waste: Number(qty.toFixed(4)),
+            unit_price: price,
+            amount_raw: Number(amount.toFixed(2)),
+            amount_with_waste: Number(amount.toFixed(2)),
+            sort_order: 0,
+            calculated_at: new Date().toISOString(),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x != null);
+
+      if (lines.length > 0) {
+        const { error } = await supabase
+          .from("project_boq_entries")
+          .insert(lines);
+        if (error) throw error;
+      }
+      alert(
+        `บันทึก BOQ แล้ว ${lines.length} รายการ (ประตู·หน้าต่าง) — เปิดหน้า BOQ รวมเพื่อดู`
+      );
+    } catch (e: unknown) {
+      console.error(e);
+      const msg =
+        e && typeof e === "object" && "message" in e
+          ? String((e as { message?: string }).message)
+          : e instanceof Error
+            ? e.message
+            : "unknown";
+      alert("บันทึก BOQ ไม่สำเร็จ: " + msg);
+    } finally {
+      setSavingReport(false);
+    }
+  };
+
+    if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-400">
         กำลังโหลด...
@@ -815,127 +915,29 @@ export default function ArchOpeningsClient({ projectId, basePath }: Props) {
         )}
 
         {viewTab === "summary" && (
-          <div className="space-y-4">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/80 overflow-hidden">
-              <div className="border-b border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-sm font-medium text-white">
-                    สรุปวัสดุ · ค่าแรง จากประตู–หน้าต่าง
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    รวมจากชิ้นส่วนที่เปิดใช้ × จำนวนชุด · บันทึกข้อมูลก่อนส่ง BOQ
-                  </p>
-                </div>
-                <div className="text-right text-xs text-slate-400">
-                  <div>
-                    วัสดุ{" "}
-                    <span className="text-emerald-300 tabular-nums">
-                      {summaryTotals.mat.toLocaleString("th-TH", {
-                        maximumFractionDigits: 2,
-                      })}
-                    </span>
-                  </div>
-                  <div>
-                    ค่าแรง{" "}
-                    <span className="text-amber-300 tabular-nums">
-                      {summaryTotals.lab.toLocaleString("th-TH", {
-                        maximumFractionDigits: 2,
-                      })}
-                    </span>
-                  </div>
-                  <div className="font-medium text-slate-200">
-                    รวม{" "}
-                    {summaryTotals.all.toLocaleString("th-TH", {
-                      maximumFractionDigits: 2,
-                    })}{" "}
-                    บาท
-                  </div>
-                </div>
-              </div>
-
-              {summaryRows.length === 0 ? (
-                <p className="px-4 py-10 text-center text-sm text-slate-500">
-                  ยังไม่มีวัสดุ — เปิดใช้ชิ้นส่วนและเลือก Master ในแท็บรายการ
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-slate-800 bg-slate-950/60 text-left text-[11px] uppercase tracking-wide text-slate-500">
-                        <th className="px-3 py-2">รายการ</th>
-                        <th className="px-3 py-2">ชิ้นส่วน</th>
-                        <th className="px-3 py-2">ประเภท</th>
-                        <th className="px-3 py-2 text-right">จำนวน</th>
-                        <th className="px-3 py-2">หน่วย</th>
-                        <th className="px-3 py-2 text-right">ราคา/หน่วย</th>
-                        <th className="px-3 py-2 text-right">เงิน</th>
-                        <th className="px-3 py-2">จาก</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {summaryRows.map((r) => (
-                        <tr
-                          key={r.key}
-                          className="border-b border-slate-800/80 hover:bg-slate-800/40"
-                        >
-                          <td className="px-3 py-2">
-                            <div className="text-slate-100">{r.itemName}</div>
-                            {r.code && (
-                              <div className="text-[11px] text-slate-500">
-                                {r.code}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 text-slate-400">
-                            {r.partLabel}
-                          </td>
-                          <td className="px-3 py-2">
-                            <span
-                              className={
-                                r.kind === "material"
-                                  ? "text-sky-400"
-                                  : "text-amber-400"
-                              }
-                            >
-                              {r.kind === "material" ? "วัสดุ" : "ค่าแรง"}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-slate-100">
-                            {r.qty.toLocaleString("th-TH", {
-                              maximumFractionDigits: 3,
-                            })}
-                          </td>
-                          <td className="px-3 py-2 text-slate-400">{r.unit}</td>
-                          <td className="px-3 py-2 text-right tabular-nums text-slate-400">
-                            {r.unitPrice > 0
-                              ? r.unitPrice.toLocaleString("th-TH", {
-                                  maximumFractionDigits: 2,
-                                })
-                              : "—"}
-                          </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-slate-100">
-                            {r.amount > 0
-                              ? r.amount.toLocaleString("th-TH", {
-                                  maximumFractionDigits: 2,
-                                })
-                              : "—"}
-                          </td>
-                          <td className="px-3 py-2 text-[11px] text-slate-500 max-w-[8rem] truncate" title={r.openings}>
-                            {r.openings}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            <p className="text-[11px] text-slate-600">
-              บันทึกข้อมูลแล้ว → เปิดหน้า <b>สรุป BOQ</b> จะเห็นรายการใน
-              หมวดงานสถาปัตยกรรม (ประตู·หน้าต่าง)
-            </p>
-          </div>
+          <ArchSummaryPanel
+            title="สรุป — ประตู · หน้าต่าง"
+            description="รวมจากชิ้นส่วนที่เปิดใช้ × จำนวนชุด · แก้จำนวนแล้วบันทึกไปยัง BOQ ได้"
+            rows={summaryRows.map((r) => ({
+              key: r.key,
+              item_name: r.itemName,
+              item_code: r.code,
+              group: r.partLabel || "ชิ้นส่วน",
+              unit: r.unit,
+              quantity: r.qty,
+              unit_price: r.unitPrice,
+              amount: r.amount,
+              item_type: r.kind,
+              meta: r.openings,
+            }))}
+            emptyText="ยังไม่มีวัสดุ — เปิดใช้ชิ้นส่วนและเลือก Master ในแท็บรายการ"
+            onReload={() => void load()}
+            qtyOverrides={qtyOverrides}
+            onQtyChange={(row: { key: string }, value: string) => setReportQty(row.key, value)}
+            onClearOverrides={clearAllReportQty}
+            onSaveToBoq={handleSaveReportToBoq}
+            saving={savingReport}
+          />
         )}
       </main>
     </div>

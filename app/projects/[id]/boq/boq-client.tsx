@@ -26,6 +26,16 @@ import {
   type OpeningKind,
   type StairArchModule,
 } from "../arch/arch-types";
+import {
+  sanitaryProjectQtys,
+  GROUP_LABEL as SANITARY_GROUP_LABEL,
+  type SanitaryProjectState,
+} from "../sanitary/sanitary-types";
+import {
+  electricalProjectQtys,
+  GROUP_LABEL as ELECTRICAL_GROUP_LABEL,
+  type ElectricalProjectState,
+} from "../electrical/electrical-types";
 
 type ItemRow = {
   item_code: string | null;
@@ -139,6 +149,37 @@ const GROUP_ORDER = [
   "ฝ้าเพดาน",
   "บันไดสถาปัตย์",
   "ตกแต่ง",
+  "สุขภัณฑ์",
+  "ท่อน้ำดี",
+  "ท่อน้ำเสีย",
+  "ท่ออากาศ",
+  "ท่อน้ำทิ้ง",
+  "ข้อต่อ",
+  "อุปกรณ์ประกอบ",
+  "จุดไฟฟ้า",
+  "ท่อร้อยสาย",
+  "สายไฟฟ้า",
+  "กล่อง / ข้อต่อท่อ",
+  "ตู้ / เมน",
+];
+
+const SANITARY_GROUP_ORDER = [
+  "สุขภัณฑ์",
+  "ท่อน้ำดี",
+  "ท่อน้ำเสีย",
+  "ท่ออากาศ",
+  "ท่อน้ำทิ้ง",
+  "ข้อต่อ",
+  "อุปกรณ์ประกอบ",
+];
+
+const ELECTRICAL_GROUP_ORDER = [
+  "จุดไฟฟ้า",
+  "ท่อร้อยสาย",
+  "สายไฟฟ้า",
+  "กล่อง / ข้อต่อท่อ",
+  "อุปกรณ์ประกอบ",
+  "ตู้ / เมน",
 ];
 
 const ARCH_GROUP_ORDER = [
@@ -401,6 +442,8 @@ export default function BoqClient({ projectId }: { projectId: string }) {
       { data: archWalls },
       { data: archFloorCeilings, error: archFcError },
       { data: archStairsData },
+      { data: sanitaryRow },
+      { data: electricalRow },
       { data: masterItems },
     ] = await Promise.all([
       supabase.from("project_boq_entries").select("*").eq("project_id", projectId),
@@ -459,6 +502,16 @@ export default function BoqClient({ projectId }: { projectId: string }) {
         .select("*")
         .eq("project_id", projectId),
       supabase
+        .from("project_sanitary")
+        .select("payload")
+        .eq("project_id", projectId)
+        .maybeSingle(),
+      supabase
+        .from("project_electrical")
+        .select("payload")
+        .eq("project_id", projectId)
+        .maybeSingle(),
+      supabase
         .from("master_items")
         .select(
           "id, code, name, unit, unit_price, item_type, standard_length, unit_weight"
@@ -474,7 +527,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
     }
 
     const masterMap = new Map<string, MasterLite>(
-      (masterItems || []).map((m) => [m.id, m as MasterLite])
+      (masterItems || []).map((m: MasterLite & { id: string }) => [m.id, m as MasterLite])
     );
 
     const map = new Map<string, ItemRow>();
@@ -1327,6 +1380,116 @@ export default function BoqClient({ projectId }: { projectId: string }) {
       console.error("BOQ arch stair aggregate failed", stErr);
     }
 
+    // ========== สุขาภิบาล ==========
+    try {
+      const raw = (sanitaryRow as { payload?: unknown } | null)?.payload as
+        | SanitaryProjectState
+        | undefined;
+      if (raw && (Array.isArray(raw.zones) || raw.settings)) {
+        const lines = sanitaryProjectQtys({
+          settings: raw.settings,
+          zones: raw.zones || [],
+        });
+        for (const line of lines) {
+          const group =
+            SANITARY_GROUP_LABEL[line.group] ||
+            ({
+              fixture: "สุขภัณฑ์",
+              supply_pipe: "ท่อน้ำดี",
+              waste_pipe: "ท่อน้ำเสีย",
+              vent_pipe: "ท่ออากาศ",
+              drain_pipe: "ท่อน้ำทิ้ง",
+              fitting: "ข้อต่อ",
+              accessory: "อุปกรณ์ประกอบ",
+            } as Record<string, string>)[line.group] ||
+            "สุขาภิบาล";
+          const level = line.level || "ไม่ระบุชั้น";
+          const tag = line.zone_name ? ` · ${line.zone_name}` : "";
+          if (line.mat_id) {
+            addFromMaster(
+              line.mat_id,
+              line.qty,
+              `${line.label}${tag}`,
+              line.unit,
+              level,
+              group,
+              "sanitary",
+              line.subgroup
+            );
+          }
+          if (line.lab_id) {
+            addFromMaster(
+              line.lab_id,
+              line.qty,
+              `ค่าแรง · ${line.label}${tag}`,
+              line.unit,
+              level,
+              group,
+              "sanitary",
+              line.subgroup
+            );
+          }
+        }
+      }
+    } catch (sanErr) {
+      console.error("BOQ sanitary aggregate failed", sanErr);
+    }
+
+    // ========== ไฟฟ้า ==========
+    try {
+      const raw = (electricalRow as { payload?: unknown } | null)?.payload as
+        | ElectricalProjectState
+        | undefined;
+      if (raw && (Array.isArray(raw.zones) || raw.settings)) {
+        const lines = electricalProjectQtys({
+          settings: raw.settings,
+          zones: raw.zones || [],
+        });
+        for (const line of lines) {
+          const group =
+            ELECTRICAL_GROUP_LABEL[line.group] ||
+            ({
+              point: "จุดไฟฟ้า",
+              conduit: "ท่อร้อยสาย",
+              cable: "สายไฟฟ้า",
+              fitting: "กล่อง / ข้อต่อท่อ",
+              accessory: "อุปกรณ์ประกอบ",
+              panel: "ตู้ / เมน",
+              fixture: "โคม / อุปกรณ์",
+            } as Record<string, string>)[line.group] ||
+            "ไฟฟ้า";
+          const level = line.level || "ไม่ระบุชั้น";
+          const tag = line.zone_name ? ` · ${line.zone_name}` : "";
+          if (line.mat_id) {
+            addFromMaster(
+              line.mat_id,
+              line.qty,
+              `${line.label}${tag}`,
+              line.unit,
+              level,
+              group,
+              "electrical",
+              line.subgroup
+            );
+          }
+          if (line.lab_id) {
+            addFromMaster(
+              line.lab_id,
+              line.qty,
+              `ค่าแรง · ${line.label}${tag}`,
+              line.unit,
+              level,
+              group,
+              "electrical",
+              line.subgroup
+            );
+          }
+        }
+      }
+    } catch (elecErr) {
+      console.error("BOQ electrical aggregate failed", elecErr);
+    }
+
 
         const groupMap = new Map<string, DisplayRow>();
 
@@ -1371,6 +1534,16 @@ export default function BoqClient({ projectId }: { projectId: string }) {
       const lv = a.level.localeCompare(b.level, "th");
       if (lv !== 0) return lv;
       // หมวดสถาปัตย์ใช้ลำดับกลุ่มเฉพาะ
+      if (a.major === "sanitary" || b.major === "sanitary") {
+        const ia = SANITARY_GROUP_ORDER.indexOf(a.group);
+        const ib = SANITARY_GROUP_ORDER.indexOf(b.group);
+        if (ia !== ib) return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+      }
+      if (a.major === "electrical" || b.major === "electrical") {
+        const ia = ELECTRICAL_GROUP_ORDER.indexOf(a.group);
+        const ib = ELECTRICAL_GROUP_ORDER.indexOf(b.group);
+        if (ia !== ib) return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+      }
       if (a.major === "arch" || b.major === "arch") {
         const ia = ARCH_GROUP_ORDER.indexOf(a.group);
         const ib = ARCH_GROUP_ORDER.indexOf(b.group);
@@ -1406,6 +1579,35 @@ export default function BoqClient({ projectId }: { projectId: string }) {
 
     setRows(merged);
     setLoading(false);
+
+    // snapshot ให้ sidebar แสดง KPI หมวดใหญ่
+    try {
+      const sumMaj = (...keys: string[]) => {
+        let mat = 0;
+        let lab = 0;
+        for (const r of merged) {
+          if (!keys.includes(r.major)) continue;
+          mat += Number(r.material_amount) || 0;
+          lab += Number(r.labor_amount) || 0;
+        }
+        return { mat, lab, total: mat + lab };
+      };
+      const snapshot = {
+        updatedAt: Date.now(),
+        structure: sumMaj("structure"),
+        roof: sumMaj("roof"),
+        arch: sumMaj("arch"),
+        sanitary: sumMaj("sanitary"),
+        electrical: sumMaj("electrical"),
+        all: sumMaj("structure", "roof", "arch", "sanitary", "electrical"),
+      };
+      localStorage.setItem(`boq_kpi_${projectId}`, JSON.stringify(snapshot));
+      window.dispatchEvent(
+        new CustomEvent("boq-kpi-updated", { detail: snapshot })
+      );
+    } catch {
+      /* ignore */
+    }
   };
 
   const saveHead = async () => {
@@ -1444,6 +1646,16 @@ export default function BoqClient({ projectId }: { projectId: string }) {
         const [lb, gb] = b.split("|||");
         const lv = la.localeCompare(lb, "th");
         if (lv !== 0) return lv;
+        if (majorKey === "sanitary") {
+          const ia = SANITARY_GROUP_ORDER.indexOf(ga);
+          const ib = SANITARY_GROUP_ORDER.indexOf(gb);
+          if (ia !== ib) return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+        }
+        if (majorKey === "electrical") {
+          const ia = ELECTRICAL_GROUP_ORDER.indexOf(ga);
+          const ib = ELECTRICAL_GROUP_ORDER.indexOf(gb);
+          if (ia !== ib) return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+        }
         if (majorKey === "arch") {
           const ia = ARCH_GROUP_ORDER.indexOf(ga);
           const ib = ARCH_GROUP_ORDER.indexOf(gb);
@@ -1474,6 +1686,97 @@ export default function BoqClient({ projectId }: { projectId: string }) {
   const grandLab = lab + ohLab + vatLab;
   const grand = grandMat + grandLab - discount;
 
+  /** KPI หมวดใหญ่ — realtime จาก rows ที่โหลดแล้ว */
+  const majorKpis = (() => {
+    const pick = (...keys: string[]) => {
+      const list = rows.filter((r) => keys.includes(r.major));
+      return {
+        mat: sumOf(list, "material"),
+        lab: sumOf(list, "labor"),
+        total: sumOf(list, "material") + sumOf(list, "labor"),
+        count: list.length,
+      };
+    };
+    return [
+      {
+        key: "structure",
+        title: "โครงสร้าง",
+        subtitle: "ฐานราก เสา คาน พื้น บันได",
+        ...pick("structure"),
+        accent: "sky",
+        glow: "bg-sky-500/15",
+        border: "border-sky-500/25",
+        bar: "from-sky-400 to-sky-600",
+        titleCls: "text-sky-200",
+        matCls: "text-emerald-300/90",
+        labCls: "text-amber-300/90",
+        totalCls: "text-sky-100",
+      },
+      {
+        key: "roof",
+        title: "หลังคา",
+        subtitle: "วัสดุหลังคา · โครงหลังคา",
+        ...pick("roof"),
+        accent: "orange",
+        glow: "bg-orange-500/15",
+        border: "border-orange-500/25",
+        bar: "from-orange-400 to-orange-600",
+        titleCls: "text-orange-200",
+        matCls: "text-emerald-300/90",
+        labCls: "text-amber-300/90",
+        totalCls: "text-orange-100",
+      },
+      {
+        key: "arch",
+        title: "สถาปัตยกรรม",
+        subtitle: "ผนัง พื้น ฝ้า ประตู-หน้าต่าง",
+        ...pick("arch"),
+        accent: "violet",
+        glow: "bg-violet-500/15",
+        border: "border-violet-500/25",
+        bar: "from-violet-400 to-violet-600",
+        titleCls: "text-violet-200",
+        matCls: "text-emerald-300/90",
+        labCls: "text-amber-300/90",
+        totalCls: "text-violet-100",
+      },
+      {
+        key: "sanitary",
+        title: "สุขาภิบาล",
+        subtitle: "ท่อ ประปา สุขภัณฑ์",
+        ...pick("sanitary"),
+        accent: "cyan",
+        glow: "bg-cyan-500/15",
+        border: "border-cyan-500/25",
+        bar: "from-cyan-400 to-cyan-600",
+        titleCls: "text-cyan-200",
+        matCls: "text-emerald-300/90",
+        labCls: "text-amber-300/90",
+        totalCls: "text-cyan-100",
+      },
+      {
+        key: "electrical",
+        title: "ไฟฟ้า",
+        subtitle: "จุดไฟ ท่อร้อยสาย สาย",
+        ...pick("electrical"),
+        accent: "amber",
+        glow: "bg-amber-500/15",
+        border: "border-amber-500/25",
+        bar: "from-amber-400 to-amber-600",
+        titleCls: "text-amber-200",
+        matCls: "text-emerald-300/90",
+        labCls: "text-amber-300/90",
+        totalCls: "text-amber-100",
+      },
+    ];
+  })();
+
+  const fmtKpi = (n: number) =>
+    n.toLocaleString("th-TH", {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    });
+
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-400">
@@ -1492,10 +1795,10 @@ export default function BoqClient({ projectId }: { projectId: string }) {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 print:bg-white print:text-slate-900">
-      <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md print:hidden">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 pl-16 lg:pl-4">
+      <header className="sticky top-0 z-20 border-b border-slate-800/60 bg-slate-950/85 backdrop-blur-md print:hidden">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3.5 pl-16 lg:pl-4">
           <div>
-            <h1 className="text-lg font-semibold tracking-tight text-white">
+            <h1 className="bg-gradient-to-r from-white to-slate-300 bg-clip-text text-lg font-semibold tracking-tight text-transparent">
               BOQ รวม
             </h1>
             <p className="text-xs text-slate-500">{projectName || "โปรเจกต์"}</p>
@@ -1511,6 +1814,102 @@ export default function BoqClient({ projectId }: { projectId: string }) {
       </header>
 
       <main className="mx-auto max-w-6xl space-y-5 px-4 py-6 print:max-w-none print:px-0 print:py-0">
+        {/* KPI หมวดใหญ่ — อัปเดตตามข้อมูลล่าสุด */}
+        <section className="print:hidden">
+          <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <p className="text-sm font-semibold tracking-tight text-white">
+                สรุปมูลค่าตามหมวด
+              </p>
+              <p className="text-[11px] text-slate-500">
+                ค่าวัสดุ + ค่าแรง ก่อน Factor / VAT · อัปเดตเมื่อโหลด BOQ
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800/80 bg-slate-900/80 px-3 py-2 text-right">
+              <p className="text-[10px] uppercase tracking-wide text-slate-500">
+                รวมทุกหมวด
+              </p>
+              <p className="text-lg font-semibold tabular-nums text-white">
+                {fmtKpi(base)}
+                <span className="ml-1 text-xs font-normal text-slate-500">
+                  บาท
+                </span>
+              </p>
+              <p className="text-[10px] text-slate-500">
+                วัสดุ {fmtKpi(mat)} · แรง {fmtKpi(lab)}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+            {majorKpis.map((k) => {
+              const maxTotal = Math.max(
+                ...majorKpis.map((x) => x.total),
+                1
+              );
+              const pct = Math.min(100, Math.round((k.total / maxTotal) * 100));
+              return (
+                <div
+                  key={k.key}
+                  className={`relative overflow-hidden rounded-2xl border ${k.border} bg-slate-900/70 p-4 shadow-lg shadow-black/25`}
+                >
+                  <div
+                    className={`pointer-events-none absolute -right-6 -top-6 h-24 w-24 rounded-full ${k.glow} blur-2xl`}
+                  />
+                  <div className="relative">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className={`text-sm font-semibold ${k.titleCls}`}>
+                          {k.title}
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-slate-500">
+                          {k.subtitle}
+                        </p>
+                      </div>
+                      <span className="rounded-lg bg-slate-800/80 px-2 py-0.5 text-[10px] tabular-nums text-slate-400">
+                        {k.count} รายการ
+                      </span>
+                    </div>
+
+                    <p
+                      className={`mt-3 text-2xl font-semibold tabular-nums tracking-tight ${k.totalCls}`}
+                    >
+                      {k.total > 0 ? fmtKpi(k.total) : "—"}
+                    </p>
+                    <p className="text-[10px] text-slate-500">บาท (วัสดุ+แรง)</p>
+
+                    <div className="mt-3 grid grid-cols-2 gap-2">
+                      <div className="rounded-xl border border-slate-800/80 bg-slate-950/50 px-2.5 py-2">
+                        <p className="text-[10px] text-slate-500">ค่าวัสดุ</p>
+                        <p
+                          className={`mt-0.5 text-sm font-medium tabular-nums ${k.matCls}`}
+                        >
+                          {k.mat > 0 ? fmtKpi(k.mat) : "—"}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-slate-800/80 bg-slate-950/50 px-2.5 py-2">
+                        <p className="text-[10px] text-slate-500">ค่าแรง</p>
+                        <p
+                          className={`mt-0.5 text-sm font-medium tabular-nums ${k.labCls}`}
+                        >
+                          {k.lab > 0 ? fmtKpi(k.lab) : "—"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className={`h-full rounded-full bg-gradient-to-r ${k.bar} transition-all duration-500`}
+                        style={{ width: `${k.total > 0 ? Math.max(pct, 6) : 0}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
         {/* หัวกระดาษ */}
         <section className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80 print:border-slate-300 print:bg-white">
           <div className="border-b border-slate-800 px-5 py-3 print:hidden">

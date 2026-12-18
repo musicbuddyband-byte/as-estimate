@@ -1,3 +1,9 @@
+/**
+ * slab-client.with-report.tsx
+ * สำเนาที่เพิ่ม UI Report แบบ footing (แก้จำนวน + บันทึก BOQ)
+ * ใช้แทน slab-client.tsx เดิม + ต้องใช้ ReportByLevel.enhanced.tsx
+ * import path ยังชี้ @/components/report/ReportByLevel — ให้ copy ไฟล์ enhanced ไปทับ path นั้น
+ */
 "use client";
 
 import { Fragment, useEffect, useMemo, useState } from "react";
@@ -524,7 +530,7 @@ const toNum = (v: string | number | null | undefined) => {
   children: React.ReactNode;
 }) {
   return (
-    <div className="border border-slate-600 rounded-md p-3 space-y-3">
+    <div className="rounded-md border border-slate-700 bg-slate-950/40 p-3 space-y-3">
       <label className="flex items-center gap-2 text-sm font-medium">
         <input
           type="checkbox"
@@ -548,7 +554,7 @@ const toNum = (v: string | number | null | undefined) => {
   meters: number;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-2 text-xs bg-slate-50 border rounded-md p-2">
+    <div className="grid grid-cols-3 gap-2 rounded-md border border-slate-700 bg-slate-950/60 p-2 text-xs text-slate-200">
       <div>
         <div className="text-slate-400">จำนวน/ชุด</div>
         <div className="font-medium tabular-nums">
@@ -766,9 +772,19 @@ const stdFormwork = useMemo(
       amount_mat: number;
       amount_lab: number;
       item_id?: string | null;
+      item_code?: string | null;
+      item_type?: string | null;
+      unit_price?: number | null;
+      quantity_raw?: number;
+      quantity_with_waste?: number;
+      amount_raw?: number;
+      amount_with_waste?: number;
     }[]
   >([]);
-const [reportWaste, setReportWaste] = useState(false);
+  const [reportWaste, setReportWaste] = useState(true);
+  const [qtyOverrides, setQtyOverrides] = useState<Record<string, string>>({});
+  const [savingReport, setSavingReport] = useState(false);
+  const [loadingReport, setLoadingReport] = useState(false);
 
   const patch = (p: Partial<SlabForm>) =>
     setForm((prev) => ({ ...prev, ...p }));
@@ -2451,11 +2467,12 @@ const pushFromStandard = (
   }, [results]);
 
     const loadReport = async () => {
+    setLoadingReport(true);
     const supabase = createClient();
     const { data } = await supabase
       .from("project_slab_results")
       .select(
-        "level_name, item_name, unit, quantity_raw, quantity_with_waste, amount_raw, amount_with_waste, item_type, item_id"
+        "id, level_name, item_name, unit, quantity_raw, quantity_with_waste, amount_raw, amount_with_waste, item_type, item_id, item_code, unit_price"
       )
       .eq("project_id", projectId);
 
@@ -2469,12 +2486,18 @@ const pushFromStandard = (
         amount_mat: number;
         amount_lab: number;
         item_id?: string | null;
+        item_code?: string | null;
+        item_type?: string | null;
+        unit_price?: number | null;
+        quantity_raw: number;
+        quantity_with_waste: number;
+        amount_raw: number;
+        amount_with_waste: number;
       }
     >();
 
     for (const r of data || []) {
-      // รวมตามชั้น + ชื่อ + หน่วย + item_id (กันเหล็กเบอร์ต่างกันถูกรวมผิด)
-      const key = `${r.level_name}|${r.item_name}|${r.unit}|${r.item_id ?? ""}`;
+      const key = `${r.level_name || "-"}|${r.item_id ?? ""}|${r.item_name}|${r.unit}|${r.item_type || "material"}`;
       const cur =
         map.get(key) || {
           level_name: r.level_name || "-",
@@ -2484,39 +2507,228 @@ const pushFromStandard = (
           amount_mat: 0,
           amount_lab: 0,
           item_id: (r.item_id as string) || null,
+          item_code: (r.item_code as string) || null,
+          item_type: (r.item_type as string) || "material",
+          unit_price: Number(r.unit_price) || 0,
+          quantity_raw: 0,
+          quantity_with_waste: 0,
+          amount_raw: 0,
+          amount_with_waste: 0,
         };
 
-      const qty = reportWaste
-        ? Number(r.quantity_with_waste ?? r.quantity_raw) || 0
-        : Number(r.quantity_raw) || 0;
-      const amt = reportWaste
-        ? Number(r.amount_with_waste ?? r.amount_raw) || 0
-        : Number(r.amount_raw) || 0;
+      const qtyRaw = Number(r.quantity_raw) || 0;
+      const qtyWaste = Number(r.quantity_with_waste ?? r.quantity_raw) || 0;
+      const amtRaw = Number(r.amount_raw) || 0;
+      const amtWaste = Number(r.amount_with_waste ?? r.amount_raw) || 0;
 
-      cur.quantity += qty;
-      if (r.item_type === "material") cur.amount_mat += amt;
-      else cur.amount_lab += amt;
+      cur.quantity_raw += qtyRaw;
+      cur.quantity_with_waste += qtyWaste;
+      cur.amount_raw += amtRaw;
+      cur.amount_with_waste += amtWaste;
+      cur.quantity = qtyWaste;
+      if (r.item_type === "labor") {
+        cur.amount_lab += amtWaste;
+      } else {
+        cur.amount_mat += amtWaste;
+      }
+      if (r.unit_price != null) cur.unit_price = Number(r.unit_price) || 0;
       map.set(key, cur);
     }
 
     setReportRows(
-      Array.from(map.values()).sort((a, b) => {
-        const lv = a.level_name.localeCompare(b.level_name, "th");
-        if (lv !== 0) return lv;
-        return a.item_name.localeCompare(b.item_name, "th");
-      })
+      Array.from(map.values())
+        .map((r) => ({
+          ...r,
+          quantity_raw: Number(r.quantity_raw.toFixed(4)),
+          quantity_with_waste: Number(r.quantity_with_waste.toFixed(4)),
+          amount_raw: Number(r.amount_raw.toFixed(2)),
+          amount_with_waste: Number(r.amount_with_waste.toFixed(2)),
+          quantity: Number(r.quantity_with_waste.toFixed(4)),
+        }))
+        .sort((a, b) => {
+          const lv = a.level_name.localeCompare(b.level_name, "th");
+          if (lv !== 0) return lv;
+          const ta = a.item_type === "material" ? 0 : 1;
+          const tb = b.item_type === "material" ? 0 : 1;
+          if (ta !== tb) return ta - tb;
+          return a.item_name.localeCompare(b.item_name, "th");
+        })
     );
+    setLoadingReport(false);
+  };
+
+  const reportRowKey = (r: {
+    level_name?: string;
+    item_id?: string | null;
+    item_name: string;
+    unit: string;
+    item_type?: string | null;
+  }) =>
+    `${r.level_name || "-"}|${r.item_id || ""}|${r.item_name}|${r.unit}|${r.item_type || "material"}`;
+
+  const setReportQty = (
+    r: {
+      level_name?: string;
+      item_id?: string | null;
+      item_name: string;
+      unit: string;
+      item_type?: string | null;
+    },
+    value: string
+  ) => {
+    const key = reportRowKey(r);
+    setQtyOverrides((prev) => {
+      const next = { ...prev };
+      if (value.trim() === "") delete next[key];
+      else next[key] = value;
+      try {
+        localStorage.setItem(
+          `struct_qty_ov_${projectId}_slab`,
+          JSON.stringify(next)
+        );
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
+  const clearAllReportQty = () => {
+    setQtyOverrides({});
+    try {
+      localStorage.removeItem(`struct_qty_ov_${projectId}_slab`);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleSaveReportToBoq = async () => {
+    const keys = Object.keys(qtyOverrides).filter(
+      (k) => qtyOverrides[k] != null && String(qtyOverrides[k]).trim() !== ""
+    );
+    if (keys.length === 0) {
+      alert("ยังไม่ได้แก้จำนวนรายการใด");
+      return;
+    }
+    if (
+      !confirm(
+        `บันทึกจำนวนที่แก้ ${keys.length} รายการกลับฐานข้อมูล?\nBOQ จะดึงค่าใหม่เมื่อเปิดหน้า BOQ`
+      )
+    )
+      return;
+
+    setSavingReport(true);
+    try {
+      const supabase = createClient();
+      const { data: allRows, error } = await supabase
+        .from("project_slab_results")
+        .select(
+          "id, level_name, item_id, item_name, unit, item_type, quantity_raw, quantity_with_waste, unit_price"
+        )
+        .eq("project_id", projectId);
+
+      if (error) {
+        alert("โหลดผลไม่สำเร็จ: " + error.message);
+        setSavingReport(false);
+        return;
+      }
+
+      type DbRow = {
+        id?: string;
+        level_name?: string;
+        item_id?: string | null;
+        item_name?: string;
+        unit?: string;
+        item_type?: string;
+        quantity_raw?: number;
+        quantity_with_waste?: number;
+        unit_price?: number;
+      };
+
+      const groups = new Map<string, DbRow[]>();
+      for (const r of (allRows || []) as DbRow[]) {
+        const key = reportRowKey({
+          level_name: r.level_name || "-",
+          item_id: r.item_id,
+          item_name: r.item_name || "",
+          unit: r.unit || "",
+          item_type: r.item_type || "material",
+        });
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key)!.push(r);
+      }
+
+      let updated = 0;
+      for (const key of keys) {
+        const targetQty = Number(qtyOverrides[key]);
+        if (!Number.isFinite(targetQty) || targetQty < 0) continue;
+        const rows = groups.get(key) || [];
+        const sumRaw = rows.reduce(
+          (s, r) => s + (Number(r.quantity_raw) || 0),
+          0
+        );
+        for (const r of rows) {
+          if (!r.id) continue;
+          const price = Number(r.unit_price) || 0;
+          let newRaw: number;
+          let newWaste: number;
+          if (sumRaw > 0) {
+            const share = (Number(r.quantity_raw) || 0) / sumRaw;
+            newRaw = targetQty * share;
+            const wf =
+              (Number(r.quantity_raw) || 0) > 0
+                ? (Number(r.quantity_with_waste) || 0) /
+                  (Number(r.quantity_raw) || 1)
+                : 1;
+            newWaste = newRaw * wf;
+          } else {
+            newRaw = targetQty / Math.max(rows.length, 1);
+            newWaste = newRaw;
+          }
+          const { error: upErr } = await supabase
+            .from("project_slab_results")
+            .update({
+              quantity_raw: Number(newRaw.toFixed(4)),
+              quantity_with_waste: Number(newWaste.toFixed(4)),
+              amount_raw: Number((newRaw * price).toFixed(2)),
+              amount_with_waste: Number((newWaste * price).toFixed(2)),
+            })
+            .eq("id", r.id);
+          if (!upErr) updated += 1;
+        }
+      }
+
+      clearAllReportQty();
+      await loadReport();
+      alert(`บันทึกแล้ว ${updated} แถว — เปิด BOQ รวมเพื่อดูมูลค่าใหม่`);
+    } catch (e) {
+      console.error(e);
+      alert("บันทึกไม่สำเร็จ");
+    } finally {
+      setSavingReport(false);
+    }
   };
 
   useEffect(() => {
-    if (tab === "report") loadReport();
+    if (tab === "report") {
+      try {
+        const raw = localStorage.getItem(`struct_qty_ov_${projectId}_slab`);
+        if (raw) setQtyOverrides(JSON.parse(raw));
+      } catch {
+        /* ignore */
+      }
+      loadReport();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, projectId,reportWaste]);
+  }, [tab, projectId]);
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <p className="text-slate-500">กำลังโหลด...</p>
+      <div className="flex min-h-screen items-center justify-center bg-slate-950">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-pulse rounded-full border-2 border-sky-500/40 border-t-sky-400" />
+          <p className="text-sm text-slate-400">กำลังโหลด...</p>
+        </div>
       </div>
     );
   }
@@ -2532,50 +2744,60 @@ const pushFromStandard = (
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex">
 
 
       <div className="flex-1 min-w-0">
-        <header className="bg-white border-b sticky top-0 z-10">
-          <div className="max-w-6xl mx-auto px-4 py-3 pl-16 lg:pl-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-lg font-semibold text-slate-800">
-                คำนวณพื้น
-              </h1>
-              <p className="text-xs text-slate-400">{projectName}</p>
+        <header className="sticky top-0 z-20 border-b border-slate-800/60 bg-slate-950/85 backdrop-blur-md">
+          <div className="mx-auto max-w-7xl space-y-3 px-4 py-3">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white"
+                onClick={() => router.push(`/projects/${projectId}/structure`)}
+              >
+                ← โครงสร้าง
+              </Button>
+              <div>
+                <h1 className="text-lg font-semibold tracking-tight text-white">
+                  พื้น
+                </h1>
+                <p className="text-xs text-slate-400">{projectName}</p>
+              </div>
             </div>
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                variant={tab === "add" ? "default" : "outline"}
-                onClick={() => setTab("add")}
-              >
-                Add Data
-              </Button>
-              <Button
-                size="sm"
-                variant={tab === "check" ? "default" : "outline"}
-                onClick={() => setTab("check")}
-              >
-                Check Data
-              </Button>
-              <Button
-                size="sm"
-                variant={tab === "report" ? "default" : "outline"}
-                onClick={() => setTab("report")}
-              >
-                Report
-              </Button>
+            <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900/80 p-1">
+              {(
+                [
+                  { key: "add" as const, label: "Add Data" },
+                  { key: "check" as const, label: "Check Data" },
+                  { key: "report" as const, label: "Report" },
+                ] as const
+              ).map((t) => (
+                <Button
+                  key={t.key}
+                  size="sm"
+                  variant="ghost"
+                  className={
+                    tab === t.key
+                      ? "bg-sky-600 text-white hover:bg-sky-500 hover:text-white"
+                      : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                  }
+                  onClick={() => setTab(t.key)}
+                >
+                  {t.label}
+                </Button>
+              ))}
             </div>
           </div>
         </header>
 
-        <main className="max-w-6xl mx-auto px-4 py-6 space-y-4">
+        <main className="mx-auto max-w-7xl space-y-4 px-4 py-6">
           {tab === "add" && (
             <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
-                            <Card className="h-fit">
+                            <Card className="h-fit border-slate-800 bg-slate-900/70 text-slate-100">
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-base">รายการพื้น</CardTitle>
+                  <CardTitle className="text-base text-slate-100">รายการพื้น</CardTitle>
                   <CardDescription>{elements.length} รายการ</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2">
@@ -2602,7 +2824,7 @@ const pushFromStandard = (
                   </div>
 
                   {cloneFromName && (
-                    <p className="rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-800">
+                    <p className="rounded-md bg-amber-500/15 px-2 py-1.5 text-xs text-amber-200 ring-1 ring-amber-500/30">
                       กำลังสร้างสำเนาจาก「{cloneFromName}」— เปลี่ยนชื่อแล้วกดบันทึก
                     </p>
                   )}
@@ -2615,8 +2837,8 @@ const pushFromStandard = (
                         onClick={() => handleSelect(el.id)}
                         className={`w-full rounded-md border px-3 py-2 text-left text-sm ${
                           selectedId === el.id
-                            ? "border-blue-300 bg-blue-50"
-                            : "bg-white hover:bg-slate-50"
+                            ? "border-sky-500/50 bg-sky-500/20 text-sky-100 shadow-sm shadow-sky-900/20"
+                            : "border-slate-800 bg-slate-950/80 text-slate-300 hover:border-slate-600 hover:bg-slate-900 hover:text-slate-100"
                         }`}
                       >
                         <div className="truncate font-medium">{el.name}</div>
@@ -2633,9 +2855,9 @@ const pushFromStandard = (
               </Card>
 
               <div className="space-y-4">
-                <Card>
+                <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
                   <CardHeader>
-                    <CardTitle className="text-base">
+                    <CardTitle className="text-base text-slate-100">
                       {selectedId ? "แก้ไขชิ้นงานพื้น" : "เพิ่มชิ้นงานพื้นใหม่"}
                     </CardTitle>
                     <CardDescription>ข้อมูลพื้นฐาน</CardDescription>
@@ -2644,7 +2866,7 @@ const pushFromStandard = (
                     <div className="space-y-1">
                       <Label>ประเภทพื้น</Label>
                       <select
-                        className="w-full border rounded-md h-9 px-3 text-sm"
+                        className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                         value={form.slab_type}
                         onChange={(e) => patch({ slab_type: e.target.value })}
                       >
@@ -2658,7 +2880,7 @@ const pushFromStandard = (
                     <div className="space-y-1">
                       <Label>ชั้น</Label>
                       <select
-                        className="w-full border rounded-md h-9 px-3 text-sm"
+                        className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                         value={form.level_name}
                         onChange={(e) => patch({ level_name: e.target.value })}
                       >
@@ -2743,9 +2965,9 @@ const pushFromStandard = (
                   </CardContent>
                 </Card>
                         <SlabDiagram type={form.slab_type} />
-                <Card>
+                <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
                   <CardHeader>
-                    <CardTitle className="text-base">วัสดุและค่าแรง</CardTitle>
+                    <CardTitle className="text-base text-slate-100">วัสดุและค่าแรง</CardTitle>
                     <CardDescription>
                       ติ๊กช่องเพื่อเปิดใช้รายการ
                     </CardDescription>
@@ -2804,7 +3026,7 @@ const pushFromStandard = (
     <div className="space-y-2">
       <Label>เลือกมาตรฐานคอนกรีต</Label>
       <select
-        className="w-full border rounded-md h-9 px-3 text-sm"
+        className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
         value={form.concrete_standard_id}
         onChange={(e) =>
           patch({ concrete_standard_id: e.target.value })
@@ -2825,7 +3047,7 @@ const pushFromStandard = (
   )}
 </Section>
 
-<div className="border border-slate-200 rounded-md p-3 space-y-3">
+<div className="rounded-md border border-slate-700 bg-slate-950/40 p-3 space-y-3">
   <div className="flex flex-wrap items-center justify-between gap-2">
     <p className="text-sm font-medium">
       กลุ่มไม้แบบ / ค้ำ / คร่าว / ตง
@@ -2858,7 +3080,7 @@ const pushFromStandard = (
     <div className="space-y-2">
       <Label>เลือกมาตรฐานงานไม้แบบ</Label>
       <select
-        className="w-full border rounded-md h-9 px-3 text-sm"
+        className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
         value={form.formwork_standard_id}
         onChange={(e) =>
           patch({ formwork_standard_id: e.target.value })
@@ -3414,7 +3636,7 @@ const pushFromStandard = (
                     </Section>
 
                     {/* ===== เหล็กเสริม ===== */}
-                    <div className="border border-slate-600 rounded-md p-3 space-y-3">
+                    <div className="rounded-md border border-slate-700 bg-slate-950/40 p-3 space-y-3">
                       <p className="text-sm font-medium">เหล็กเสริมพื้น</p>
 
                       <Section
@@ -3899,7 +4121,7 @@ const pushFromStandard = (
                       </Section>
 
                     {/* ===== เหล็กคอม้า ===== */}
-                    <div className="border border-slate-600 rounded-md p-3 space-y-3">
+                    <div className="rounded-md border border-slate-700 bg-slate-950/40 p-3 space-y-3">
                       <p className="text-sm font-medium">เหล็กคอม้า (สลับตรง)</p>
                       <p className="text-xs text-slate-400">
                         ต้องกรอกความหนาพื้น · จำนวนคอม้า/ตรง = (ด้าน/@+1)/2
@@ -3990,8 +4212,8 @@ const pushFromStandard = (
                             );
                             return (
                               <div className="space-y-2">
-                                <div className="rounded-md border border-slate-300 bg-slate-50 p-2">
-                                  <div className="mb-1 text-xs font-medium text-sky-700">
+                                <div className="rounded-md border border-slate-700 bg-slate-950/60 p-2">
+                                  <div className="mb-1 text-xs font-medium text-sky-300">
                                     คอม้า
                                   </div>
                                   <div className="grid grid-cols-3 gap-2 text-xs">
@@ -4027,8 +4249,8 @@ const pushFromStandard = (
                                     </div>
                                   </div>
                                 </div>
-                                <div className="rounded-md border border-slate-300 bg-slate-50 p-2">
-                                  <div className="mb-1 text-xs font-medium text-emerald-700">
+                                <div className="rounded-md border border-slate-700 bg-slate-950/60 p-2">
+                                  <div className="mb-1 text-xs font-medium text-emerald-300">
                                     เส้นตรง
                                   </div>
                                   <div className="grid grid-cols-3 gap-2 text-xs">
@@ -4154,8 +4376,8 @@ const pushFromStandard = (
                             );
                             return (
                               <div className="space-y-2">
-                                <div className="rounded-md border border-slate-300 bg-slate-50 p-2">
-                                  <div className="mb-1 text-xs font-medium text-sky-700">
+                                <div className="rounded-md border border-slate-700 bg-slate-950/60 p-2">
+                                  <div className="mb-1 text-xs font-medium text-sky-300">
                                     คอม้า
                                   </div>
                                   <div className="grid grid-cols-3 gap-2 text-xs">
@@ -4191,8 +4413,8 @@ const pushFromStandard = (
                                     </div>
                                   </div>
                                 </div>
-                                <div className="rounded-md border border-slate-300 bg-slate-50 p-2">
-                                  <div className="mb-1 text-xs font-medium text-emerald-700">
+                                <div className="rounded-md border border-slate-700 bg-slate-950/60 p-2">
+                                  <div className="mb-1 text-xs font-medium text-emerald-300">
                                     เส้นตรง
                                   </div>
                                   <div className="grid grid-cols-3 gap-2 text-xs">
@@ -4318,8 +4540,8 @@ const pushFromStandard = (
                             );
                             return (
                               <div className="space-y-2">
-                                <div className="rounded-md border border-slate-300 bg-slate-50 p-2">
-                                  <div className="mb-1 text-xs font-medium text-sky-700">
+                                <div className="rounded-md border border-slate-700 bg-slate-950/60 p-2">
+                                  <div className="mb-1 text-xs font-medium text-sky-300">
                                     คอม้า
                                   </div>
                                   <div className="grid grid-cols-3 gap-2 text-xs">
@@ -4355,8 +4577,8 @@ const pushFromStandard = (
                                     </div>
                                   </div>
                                 </div>
-                                <div className="rounded-md border border-slate-300 bg-slate-50 p-2">
-                                  <div className="mb-1 text-xs font-medium text-emerald-700">
+                                <div className="rounded-md border border-slate-700 bg-slate-950/60 p-2">
+                                  <div className="mb-1 text-xs font-medium text-emerald-300">
                                     เส้นตรง
                                   </div>
                                   <div className="grid grid-cols-3 gap-2 text-xs">
@@ -4482,8 +4704,8 @@ const pushFromStandard = (
                             );
                             return (
                               <div className="space-y-2">
-                                <div className="rounded-md border border-slate-300 bg-slate-50 p-2">
-                                  <div className="mb-1 text-xs font-medium text-sky-700">
+                                <div className="rounded-md border border-slate-700 bg-slate-950/60 p-2">
+                                  <div className="mb-1 text-xs font-medium text-sky-300">
                                     คอม้า
                                   </div>
                                   <div className="grid grid-cols-3 gap-2 text-xs">
@@ -4519,8 +4741,8 @@ const pushFromStandard = (
                                     </div>
                                   </div>
                                 </div>
-                                <div className="rounded-md border border-slate-300 bg-slate-50 p-2">
-                                  <div className="mb-1 text-xs font-medium text-emerald-700">
+                                <div className="rounded-md border border-slate-700 bg-slate-950/60 p-2">
+                                  <div className="mb-1 text-xs font-medium text-emerald-300">
                                     เส้นตรง
                                   </div>
                                   <div className="grid grid-cols-3 gap-2 text-xs">
@@ -4564,7 +4786,7 @@ const pushFromStandard = (
                     {/* ===== จบคอม้า ===== */}
 
                     {/* ===== เหล็กพิเศษ ===== */}
-                    <div className="border border-slate-600 rounded-md p-3 space-y-3">
+                    <div className="rounded-md border border-slate-700 bg-slate-950/40 p-3 space-y-3">
                       <p className="text-sm font-medium">เหล็กเสริมพิเศษ</p>
 
                       {/* --- พิเศษ บน กว้าง --- */}
@@ -5159,16 +5381,16 @@ const pushFromStandard = (
 
          {tab === "check" && (
   <div className="space-y-4">
-    <Card>
+    <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
       <CardHeader>
-        <CardTitle className="text-base">Check Data</CardTitle>
+        <CardTitle className="text-base text-slate-100">Check Data</CardTitle>
         <CardDescription>เลือกชิ้นงานแล้วกด Refresh</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-end">
         <div className="flex-1 space-y-1">
           <Label>ชิ้นงาน</Label>
           <select
-            className="h-9 w-full rounded-md border px-3 text-sm"
+            className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
             value={checkElementId}
             onChange={(e) => {
               setCheckElementId(e.target.value);
@@ -5193,7 +5415,7 @@ const pushFromStandard = (
       </CardContent>
     </Card>
 
-    <Card>
+    <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
       <CardContent className="pt-4">
         <CheckResultTable groups={checkGrouped} />
       </CardContent>
@@ -5203,7 +5425,7 @@ const pushFromStandard = (
 
        {tab === "report" && (
   <ReportByLevel
-    title="Report — พื้น"
+    title="สรุป — พื้น"
     rows={reportRows}
     waste={reportWaste}
     onWasteChange={setReportWaste}
@@ -5211,6 +5433,13 @@ const pushFromStandard = (
     reportAsBar={reportAsBar}
     onReportAsBarChange={setReportAsBar}
     barFromKg={barFromKg}
+    loading={loadingReport}
+    qtyOverrides={qtyOverrides}
+    rowKey={reportRowKey}
+    onQtyChange={setReportQty}
+    onClearOverrides={clearAllReportQty}
+    onSaveToBoq={handleSaveReportToBoq}
+    saving={savingReport}
   />
 )}
         </main>

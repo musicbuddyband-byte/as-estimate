@@ -402,13 +402,13 @@ function MasterSelect({
       <button
         ref={btnRef}
         type="button"
-        className="flex h-9 w-full items-center justify-between gap-2 rounded-md border bg-white px-3 text-left text-sm"
+        className="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-slate-700 bg-slate-950 px-3 text-left text-sm text-slate-100"
         onClick={() => {
           setOpen((o) => !o);
           setQ("");
         }}
       >
-        <span className={selected ? "truncate text-slate-800" : "truncate text-slate-400"}>
+        <span className={selected ? "truncate text-slate-100" : "truncate text-slate-400"}>
           {selected ? selected.label : placeholder}
         </span>
         <span className="text-xs text-slate-400">{open ? "▲" : "▼"}</span>
@@ -417,13 +417,13 @@ function MasterSelect({
         createPortal(
           <div
             data-master-menu
-            className="fixed z-[80] rounded-md border bg-white shadow-lg"
+            className="fixed z-[80] rounded-md border border-slate-700 bg-slate-900 shadow-xl shadow-black/40"
             style={{ top: box.top, left: box.left, width: box.width }}
           >
             <div className="border-b p-2">
               <input
                 autoFocus
-                className="h-8 w-full rounded-md border px-2 text-sm"
+                className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 px-2 text-sm text-slate-100"
                 placeholder="พิมพ์ค้นหา..."
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
@@ -432,7 +432,7 @@ function MasterSelect({
             <div className="overflow-y-auto" style={{ maxHeight: box.maxH }}>
               <button
                 type="button"
-                className="w-full px-3 py-2 text-left text-sm text-slate-500 hover:bg-slate-50"
+                className="w-full px-3 py-2 text-left text-sm text-slate-500 hover:bg-slate-800"
                 onClick={() => {
                   onChange("");
                   setOpen(false);
@@ -444,7 +444,7 @@ function MasterSelect({
                 <button
                   key={i.id}
                   type="button"
-                  className="w-full px-3 py-2 text-left text-sm hover:bg-blue-50"
+                  className="w-full px-3 py-2 text-left text-sm hover:bg-sky-500/15"
                   onClick={() => {
                     onChange(i.id);
                     setOpen(false);
@@ -667,6 +667,9 @@ export default function BeamClient({ projectId }: { projectId: string }) {
   const [reportWaste, setReportWaste] = useState(false);
   const [loadingReport, setLoadingReport] = useState(false);
   const [reportAsBar, setReportAsBar] = useState(false);
+  const [qtyOverrides, setQtyOverrides] = useState<Record<string, string>>({});
+  const [savingReport, setSavingReport] = useState(false);
+  /** key → qty ที่ผู้ใช้แก้ใน Report (ว่าง = ใช้ค่าจากระบบ) */
 const [cloneFromName, setCloneFromName] = useState<string | null>(null);
 
   const loadElements = async () => {
@@ -1568,6 +1571,15 @@ const loadReport = async () => {
     }
   }
   setReportRows(Array.from(map.values()));
+  try {
+    const raw = localStorage.getItem(`struct_qty_ov_${projectId}_beam`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      if (parsed && typeof parsed === "object") setQtyOverrides(parsed);
+    }
+  } catch {
+    /* ignore */
+  }
   setLoadingReport(false);
 };
 
@@ -1611,6 +1623,185 @@ const loadReport = async () => {
   }));
 })();
 
+  const reportRowKey = (r: {
+    level_name?: string;
+    item_id?: string | null;
+    item_name: string;
+    unit: string;
+    item_type: string;
+  }) =>
+    `${r.level_name || "ชั้นที่ 1"}|${r.item_id || ""}|${r.item_name}|${r.unit}|${r.item_type}`;
+
+  const reportQtyOf = (r: ResultRow & { level_name?: string }) => {
+    const key = reportRowKey(r);
+    const ov = qtyOverrides[key];
+    if (ov != null && String(ov).trim() !== "" && Number.isFinite(Number(ov))) {
+      return Number(ov);
+    }
+    return reportWaste ? r.quantity_with_waste : r.quantity_raw;
+  };
+
+  const reportAmtOf = (r: ResultRow & { level_name?: string }) => {
+    const key = reportRowKey(r);
+    const ov = qtyOverrides[key];
+    if (ov != null && String(ov).trim() !== "" && Number.isFinite(Number(ov))) {
+      return Number(ov) * (Number(r.unit_price) || 0);
+    }
+    return reportWaste ? r.amount_with_waste : r.amount_raw;
+  };
+
+  const reportIsOverridden = (r: ResultRow & { level_name?: string }) => {
+    const key = reportRowKey(r);
+    const ov = qtyOverrides[key];
+    return ov != null && String(ov).trim() !== "" && Number.isFinite(Number(ov));
+  };
+
+  const setReportQty = (r: ResultRow & { level_name?: string }, value: string) => {
+    const key = reportRowKey(r);
+    setQtyOverrides((prev) => {
+      const next = { ...prev };
+      if (value.trim() === "") delete next[key];
+      else next[key] = value;
+      try {
+        localStorage.setItem(
+          `struct_qty_ov_${projectId}_beam`,
+          JSON.stringify(next)
+        );
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
+  const clearAllReportQty = () => {
+    setQtyOverrides({});
+    try {
+      localStorage.removeItem(`struct_qty_ov_${projectId}_beam`);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  /** บันทึกจำนวนที่แก้กลับตารางผล → BOQ อ่านค่าใหม่ได้ */
+  const handleSaveReportToBoq = async () => {
+    const keys = Object.keys(qtyOverrides).filter(
+      (k) => qtyOverrides[k] != null && String(qtyOverrides[k]).trim() !== ""
+    );
+    if (keys.length === 0) {
+      alert("ยังไม่ได้แก้จำนวนรายการใด — แก้ในช่องจำนวนก่อน หรือกดรีเซ็ต");
+      return;
+    }
+    if (
+      !confirm(
+        `บันทึกจำนวนที่แก้ ${keys.length} รายการ กลับลงฐานข้อมูลผลคาน?\nBOQ จะดึงค่าใหม่เมื่อเปิดหน้า BOQ`
+      )
+    ) {
+      return;
+    }
+    setSavingReport(true);
+    try {
+      const supabase = createClient();
+      const { data: els } = await supabase
+        .from("project_structure_elements")
+        .select("id")
+        .eq("project_id", projectId)
+        .eq("category", "beam");
+      const ids = (els || []).map((e) => e.id);
+      if (ids.length === 0) {
+        alert("ไม่พบชิ้นงานคาน");
+        setSavingReport(false);
+        return;
+      }
+      const { data: allRows } = await supabase
+        .from("project_beam_results")
+        .select("*")
+        .in("element_id", ids);
+
+      // group DB rows by same key as report
+      type DbRow = Record<string, unknown> & {
+        id?: string;
+        element_id?: string;
+        level_name?: string;
+        item_id?: string | null;
+        item_name?: string;
+        unit?: string;
+        item_type?: string;
+        quantity_raw?: number;
+        quantity_with_waste?: number;
+        unit_price?: number;
+      };
+      const groups = new Map<string, DbRow[]>();
+      for (const r of (allRows || []) as DbRow[]) {
+        const level = r.level_name || "ชั้นที่ 1";
+        const key = `${level}|${r.item_id || ""}|${r.item_name}|${r.unit}|${r.item_type}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key)!.push(r);
+      }
+
+      let updated = 0;
+      for (const key of keys) {
+        const targetQty = Number(qtyOverrides[key]);
+        if (!Number.isFinite(targetQty) || targetQty < 0) continue;
+        const rows = groups.get(key) || [];
+        if (rows.length === 0) continue;
+
+        const sumRaw = rows.reduce(
+          (s, r) => s + (Number(r.quantity_raw) || 0),
+          0
+        );
+        const sumWaste = rows.reduce(
+          (s, r) => s + (Number(r.quantity_with_waste) || 0),
+          0
+        );
+        // กระจายตามสัดส่วน quantity_raw (ถ้าเป็น 0 เฉลี่ยเท่ากัน)
+        for (const r of rows) {
+          if (!r.id) continue;
+          const price = Number(r.unit_price) || 0;
+          let newRaw: number;
+          let newWaste: number;
+          if (sumRaw > 0) {
+            const share = (Number(r.quantity_raw) || 0) / sumRaw;
+            newRaw = targetQty * share;
+            const wasteFactor =
+              (Number(r.quantity_raw) || 0) > 0
+                ? (Number(r.quantity_with_waste) || 0) /
+                  (Number(r.quantity_raw) || 1)
+                : 1;
+            newWaste = newRaw * wasteFactor;
+          } else if (sumWaste > 0) {
+            const share = (Number(r.quantity_with_waste) || 0) / sumWaste;
+            newWaste = targetQty * share;
+            newRaw = newWaste;
+          } else {
+            newRaw = targetQty / rows.length;
+            newWaste = newRaw;
+          }
+          const { error } = await supabase
+            .from("project_beam_results")
+            .update({
+              quantity_raw: Number(newRaw.toFixed(4)),
+              quantity_with_waste: Number(newWaste.toFixed(4)),
+              amount_raw: Number((newRaw * price).toFixed(2)),
+              amount_with_waste: Number((newWaste * price).toFixed(2)),
+              calculated_at: new Date().toISOString(),
+            })
+            .eq("id", r.id);
+          if (!error) updated += 1;
+        }
+      }
+
+      await loadReport();
+      alert(`บันทึกแล้ว ${updated} แถวผล — เปิด BOQ รวมเพื่อดูมูลค่าใหม่`);
+    } catch (e) {
+      console.error(e);
+      alert("บันทึกไม่สำเร็จ");
+    } finally {
+      setSavingReport(false);
+    }
+  };
+
+
  
   const patch = (part: Partial<FormState>, recompute = false) => {
     setForm((prev) =>
@@ -1620,37 +1811,46 @@ const loadReport = async () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <p className="text-slate-500">กำลังโหลด...</p>
+      <div className="flex min-h-screen items-center justify-center bg-slate-950">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-pulse rounded-full border-2 border-sky-500/40 border-t-sky-400" />
+          <p className="text-sm text-slate-400">กำลังโหลด...</p>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex">
     
       <div className="flex-1 min-w-0">
-        <header className="sticky top-0 z-10 border-b bg-white">
+        <header className="sticky top-0 z-20 border-b border-slate-800/60 bg-slate-950/85 backdrop-blur-md">
           <div className="mx-auto max-w-5xl space-y-3 px-4 py-3">
             <div className="flex items-center gap-3">
               <Button
                 variant="outline"
                 size="sm"
+                className="border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white"
                 onClick={() => router.push(`/projects/${projectId}/structure`)}
               >
                 ← โครงสร้าง
               </Button>
               <div>
-                <h1 className="text-lg font-semibold text-slate-800">คาน</h1>
+                <h1 className="text-lg font-semibold tracking-tight text-white">คาน</h1>
                 <p className="text-xs text-slate-400">{projectName}</p>
               </div>
             </div>
-            <div className="flex gap-2">
+            <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900/80 p-1">
               {(["add", "check", "report"] as const).map((key) => (
                 <Button
                   key={key}
                   size="sm"
-                  variant={tab === key ? "default" : "outline"}
+                  variant="ghost"
+                  className={
+                    tab === key
+                      ? "bg-sky-600 text-white hover:bg-sky-500 hover:text-white"
+                      : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                  }
                   onClick={() => setTab(key)}
                 >
                   {key === "add"
@@ -1664,13 +1864,13 @@ const loadReport = async () => {
           </div>
         </header>
 
-        <main className="mx-auto max-w-5xl px-4 py-6">
+        <main className="mx-auto max-w-6xl space-y-5 px-4 py-6 pl-4">
           {tab === "add" && (
   <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
     {/* ===== ซ้าย: รายการชิ้นงาน ===== */}
-    <Card className="h-fit">
+    <Card className="h-fit border-slate-800 bg-slate-900/70 text-slate-100">
       <CardHeader>
-        <CardTitle className="text-base">ชิ้นงาน</CardTitle>
+        <CardTitle className="text-base text-slate-100">ชิ้นงาน</CardTitle>
       </CardHeader>
       <CardContent className="space-y-2">
                 <div className="flex gap-2">
@@ -1709,8 +1909,8 @@ const loadReport = async () => {
             onClick={() => loadOne(el.id)}
             className={`w-full rounded-md border px-3 py-2 text-left text-sm ${
               selectedId === el.id
-                ? "border-blue-300 bg-blue-50"
-                : "bg-white"
+                ? "border-sky-500/50 bg-sky-500/20 text-sky-100 shadow-sm shadow-sky-900/20"
+                : "border-slate-800 bg-slate-950/80 text-slate-300 hover:border-slate-600 hover:bg-slate-900 hover:text-slate-100"
             }`}
           >
             {el.name}
@@ -1724,10 +1924,10 @@ const loadReport = async () => {
       {/* แถวแรก: ขนาด + หน้าตัดคาน อยู่ข้างกัน */}
       <div className="grid gap-4 lg:grid-cols-[1fr_300px]">
         {/* การ์ดขนาด */}
-        <Card>
+        <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
           <CardHeader>
-            <CardTitle className="text-base">ขนาด</CardTitle>
-            <CardDescription>
+            <CardTitle className="text-base text-slate-100">ขนาด</CardTitle>
+            <CardDescription className="text-slate-500">
               คอนกรีต = กว้าง × ลึก × ยาว × จำนวน
             </CardDescription>
           </CardHeader>
@@ -1744,7 +1944,7 @@ const loadReport = async () => {
             <div className="space-y-1">
               <Label>ชนิดคาน</Label>
               <select
-                className="h-9 w-full rounded-md border px-3 text-sm"
+                className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                 value={form.beam_type}
                 onChange={(e) => patch({ beam_type: e.target.value })}
               >
@@ -1759,7 +1959,7 @@ const loadReport = async () => {
             <div className="space-y-1">
               <Label>ตำแหน่ง / ชั้น</Label>
               <select
-                className="h-9 w-full rounded-md border px-3 text-sm"
+                className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                 value={form.level_name}
                 onChange={(e) => patch({ level_name: e.target.value })}
               >
@@ -1775,7 +1975,7 @@ const loadReport = async () => {
             <div className="space-y-1">
               <Label>เงื่อนไขไม้แบบ</Label>
               <select
-                className="h-9 w-full rounded-md border px-3 text-sm"
+                className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                 value={form.formwork_mode}
                 onChange={(e) => patch({ formwork_mode: e.target.value })}
               >
@@ -1843,9 +2043,9 @@ const loadReport = async () => {
       </div>
 
       {/* ===== วัสดุและค่าแรง ===== */}
-      <Card>
+      <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
         <CardHeader>
-          <CardTitle className="text-base">วัสดุและค่าแรง</CardTitle>
+          <CardTitle className="text-base text-slate-100">วัสดุและค่าแรง</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
           <MasterSelect
@@ -1974,10 +2174,10 @@ const loadReport = async () => {
       </Card>
 
       {/* ===== ค้ำยัน ===== */}
-      <Card>
+      <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
         <CardHeader>
-          <CardTitle className="text-base">ค้ำยัน</CardTitle>
-          <CardDescription>
+          <CardTitle className="text-base text-slate-100">ค้ำยัน</CardTitle>
+          <CardDescription className="text-slate-500">
             จำนวนจุด = L/@+1 · ปริมาณ = จุด × ของต่อจุด × จำนวนคาน
           </CardDescription>
         </CardHeader>
@@ -2090,9 +2290,9 @@ const loadReport = async () => {
       </Card>
 
       {/* ===== คลองราก / เทลีน ===== */}
-      <Card>
+      <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
         <CardHeader>
-          <CardTitle className="text-base">คลองราก / เทลีน</CardTitle>
+          <CardTitle className="text-base text-slate-100">คลองราก / เทลีน</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <label className="flex items-center gap-2 text-sm">
@@ -2164,10 +2364,10 @@ const loadReport = async () => {
       </Card>
 
       {/* ===== เหล็ก ===== */}
-      <Card>
+      <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
         <CardHeader>
-          <CardTitle className="text-base">เหล็ก</CardTitle>
-          <CardDescription>
+          <CardTitle className="text-base text-slate-100">เหล็ก</CardTitle>
+          <CardDescription className="text-slate-500">
             ล่าง/บน: ยาว = ความยาว − 2×cover + งอหัว · ปลอก:
             จำนวน = floor(L/@)+1 · ยาว = 2(b−2c)+2(h−2c)+งอ
           </CardDescription>
@@ -2604,10 +2804,10 @@ const loadReport = async () => {
             
           {tab === "check" && (
             <div className="space-y-4">
-              <Card>
+              <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
                 <CardHeader>
-                  <CardTitle className="text-base">Check Data</CardTitle>
-                  <CardDescription>
+                  <CardTitle className="text-base text-slate-100">Check Data</CardTitle>
+                  <CardDescription className="text-slate-500">
                     เลือกชิ้นงานแล้วกด Refresh
                   </CardDescription>
                 </CardHeader>
@@ -2615,7 +2815,7 @@ const loadReport = async () => {
                   <div className="flex-1 space-y-1">
                     <Label>ชิ้นงาน</Label>
                     <select
-                      className="h-9 w-full rounded-md border px-3 text-sm"
+                      className="h-9 w-full rounded-md border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
                       value={checkElementId}
                       onChange={(e) => {
                         setCheckElementId(e.target.value);
@@ -2638,7 +2838,7 @@ const loadReport = async () => {
                   </Button>
                 </CardContent>
               </Card>
-              <Card>
+              <Card className="border-slate-800 bg-slate-900/70 text-slate-100">
                 <CardContent className="pt-4">
                   {results.length === 0 ? (
                     <p className="py-8 text-center text-sm text-slate-400">
@@ -2648,7 +2848,7 @@ const loadReport = async () => {
                     <div className="overflow-x-auto">
                       <table className="w-full min-w-[720px] text-sm">
                         <thead>
-  <tr className="border-b text-left text-slate-500">
+  <tr className="border-b border-slate-800 text-left text-slate-400">
     <th className="py-2 pr-2">รายการ</th>
     <th className="py-2 pr-2">ที่มา</th>
     <th className="py-2 pr-2 text-right">ปริมาณ</th>
@@ -2664,7 +2864,7 @@ const loadReport = async () => {
   {checkGrouped.map((group) => (
     <Fragment key={group.label}>
       {/* หัวกลุ่ม */}
-      <tr className="bg-slate-50 dark:bg-slate-800/70">
+      <tr className="bg-slate-900/80 dark:bg-slate-800/70">
         <td
           colSpan={8}
           className="py-1.5 pl-2 text-xs font-semibold text-sky-600 dark:text-sky-300"
@@ -2677,7 +2877,7 @@ const loadReport = async () => {
         return (
           <tr
             key={`${group.label}-${i}`}
-            className="border-b border-slate-100 dark:border-slate-700/40"
+            className="border-b border-slate-800/60 dark:border-slate-700/40"
           >
             <td className="py-2 pr-2 pl-3">{r.item_name}</td>
             <td className="py-2 pr-2 text-slate-400">
@@ -2757,282 +2957,352 @@ const loadReport = async () => {
           )}
 
          {tab === "report" && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Report — คาน</CardTitle>
-              <CardDescription>
-                รวมทุกชิ้นงาน แยกชั้น · สลับเผื่อ / เทียบเส้น
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="flex flex-wrap gap-2 items-center">
-                <Button
-                  size="sm"
-                  variant={reportWaste ? "outline" : "default"}
-                  onClick={() => setReportWaste(false)}
-                >
-                  ไม่เผื่อ
-                </Button>
-                <Button
-                  size="sm"
-                  variant={reportWaste ? "default" : "outline"}
-                  onClick={() => setReportWaste(true)}
-                >
-                  เผื่อเสียหาย
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={loadReport}
-                  disabled={loadingReport}
-                >
-                  {loadingReport ? "กำลังโหลด..." : "รีโหลด"}
-                </Button>
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={reportAsBar}
-                    onChange={(e) => setReportAsBar(e.target.checked)}
-                  />
-                  แสดงเทียบเป็นเส้น (ถ้ามีข้อมูล Master)
-                </label>
-              </div>
+          <div className="space-y-5">
+            {/* KPI */}
+            <Card className="border-slate-700 bg-slate-900 text-slate-50">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-white">สรุป — คาน</CardTitle>
+                <CardDescription className="text-slate-400">
+                  รวมทุกชิ้นงาน · แยกชั้น · สลับเผื่อเสียหาย / เทียบเส้น
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant={reportWaste ? "outline" : "default"}
+                    className={!reportWaste ? "bg-sky-600 hover:bg-sky-500" : "border-slate-600"}
+                    onClick={() => setReportWaste(false)}
+                  >
+                    ไม่เผื่อ
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={reportWaste ? "default" : "outline"}
+                    className={reportWaste ? "bg-sky-600 hover:bg-sky-500" : "border-slate-600"}
+                    onClick={() => setReportWaste(true)}
+                  >
+                    เผื่อเสียหาย
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-slate-600 text-slate-200"
+                    onClick={loadReport}
+                    disabled={loadingReport}
+                  >
+                    {loadingReport ? "กำลังโหลด..." : "รีโหลด"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-slate-600 text-slate-200"
+                    onClick={clearAllReportQty}
+                    disabled={Object.keys(qtyOverrides).length === 0}
+                  >
+                    รีเซ็ตจำนวนจากระบบ
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="bg-emerald-600 text-white hover:bg-emerald-500"
+                    onClick={() => void handleSaveReportToBoq()}
+                    disabled={savingReport || Object.keys(qtyOverrides).length === 0}
+                  >
+                    {savingReport ? "กำลังบันทึก..." : "บันทึกไปยัง BOQ"}
+                  </Button>
+                  <label className="ml-1 flex items-center gap-2 text-sm text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={reportAsBar}
+                      onChange={(e) => setReportAsBar(e.target.checked)}
+                    />
+                    แสดงเทียบเป็นเส้น
+                  </label>
+                </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[800px] text-sm">
-                  <thead>
-                    <tr className="border-b text-left text-slate-500">
-                      <th className="py-2 pr-2">รายการ</th>
-                      <th className="py-2 pr-2">ประเภท</th>
-                      <th className="py-2 pr-2 text-right">จำนวน</th>
-                      <th className="py-2 pr-2">หน่วย</th>
-                      {reportAsBar && (
-                        <th className="py-2 pr-2 text-right">เทียบเส้น</th>
-                      )}
-                      <th className="py-2 pr-2 text-right">ราคาวัสดุ</th>
-                      <th className="py-2 pr-2 text-right">ราคาค่าแรง</th>
-                      <th className="py-2 pr-2 text-right">เงินวัสดุ</th>
-                      <th className="py-2 text-right">เงินค่าแรง</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {reportByLevel.length === 0 && (
-                      <tr>
-                        <td
-                          colSpan={reportAsBar ? 9 : 8}
-                          className="py-6 text-center text-slate-400"
-                        >
-                          ยังไม่มีข้อมูล — Refresh ชิ้นงานก่อน
-                        </td>
-                      </tr>
-                    )}
-
-                    {reportByLevel.map((lv) => {
-                      const sumMat = lv.rows
-                        .filter((r) => r.item_type === "material")
-                        .reduce(
-                          (s, r) =>
-                            s +
-                            (reportWaste
-                              ? r.amount_with_waste
-                              : r.amount_raw),
-                          0
-                        );
-                      const sumLab = lv.rows
-                        .filter((r) => r.item_type !== "material")
-                        .reduce(
-                          (s, r) =>
-                            s +
-                            (reportWaste
-                              ? r.amount_with_waste
-                              : r.amount_raw),
-                          0
-                        );
-                      const spanAll = reportAsBar ? 9 : 8;
-                      const spanLeft = reportAsBar ? 7 : 6;
-
-                      return (
-                        <Fragment key={lv.level}>
-                          <tr className="bg-slate-100 dark:bg-slate-900">
-                            <td
-                              colSpan={spanAll}
-                              className="py-2.5 text-sm font-bold text-sky-600 dark:text-sky-300"
-                            >
-                              {lv.level}
-                            </td>
-                          </tr>
-
-                          {lv.rows.map((r, i) => {
-                            const isMat = r.item_type === "material";
-                            const qty = reportWaste
-                              ? r.quantity_with_waste
-                              : r.quantity_raw;
-                            const amt = reportWaste
-                              ? r.amount_with_waste
-                              : r.amount_raw;
-                            if (qty === 0 && amt === 0) return null;
-                            const bars = reportAsBar
-                              ? barFromKg(r, qty)
-                              : null;
-
-                            return (
-                              <tr
-                                key={`${lv.level}-${i}`}
-                                className="border-b border-slate-700/40"
-                              >
-                                <td className="py-2 pr-2 pl-3">
-                                  <div>{r.item_name}</div>
-                                  {r.item_code ? (
-                                    <div className="text-xs text-slate-500">
-                                      {r.item_code}
-                                    </div>
-                                  ) : null}
-                                </td>
-                                <td className="py-2 pr-2 text-slate-400">
-                                  {isMat ? "วัสดุ" : "ค่าแรง"}
-                                </td>
-                                <td className="py-2 pr-2 text-right">
-                                  {qty.toLocaleString()}
-                                </td>
-                                <td className="py-2 pr-2">{r.unit}</td>
-                                {reportAsBar && (
-                                  <td className="py-2 pr-2 text-right text-slate-500">
-                                    {bars != null
-                                      ? `${bars.toFixed(2)} เส้น`
-                                      : "—"}
-                                  </td>
-                                )}
-                                <td className="py-2 pr-2 text-right">
-                                  {(isMat ? r.unit_price : 0).toLocaleString()}
-                                </td>
-                                <td className="py-2 pr-2 text-right">
-                                  {(isMat ? 0 : r.unit_price).toLocaleString()}
-                                </td>
-                                <td className="py-2 pr-2 text-right">
-                                  {(isMat ? amt : 0).toLocaleString()}
-                                </td>
-                                <td className="py-2 text-right">
-                                  {(isMat ? 0 : amt).toLocaleString()}
-                                </td>
-                              </tr>
-                            );
+                {(() => {
+                  const all = reportByLevel.flatMap((l) => l.rows);
+                  const sumMat = all
+                    .filter((r) => r.item_type === "material")
+                    .reduce((s, r) => s + reportAmtOf(r), 0);
+                  const sumLab = all
+                    .filter((r) => r.item_type !== "material")
+                    .reduce((s, r) => s + reportAmtOf(r), 0);
+                  const levels = reportByLevel.length;
+                  const items = all.filter(
+                    (r) =>
+                      (reportWaste ? r.quantity_with_waste : r.quantity_raw) !==
+                        0 ||
+                      (reportWaste ? r.amount_with_waste : r.amount_raw) !== 0
+                  ).length;
+                  return (
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <div className="rounded-xl bg-slate-800 p-4">
+                        <p className="text-xs text-slate-400">ชั้น / กลุ่ม</p>
+                        <p className="text-2xl font-semibold">{levels}</p>
+                      </div>
+                      <div className="rounded-xl bg-slate-800 p-4">
+                        <p className="text-xs text-slate-400">รายการ</p>
+                        <p className="text-2xl font-semibold">{items}</p>
+                      </div>
+                      <div className="rounded-xl bg-emerald-900/40 p-4 ring-1 ring-emerald-500/30">
+                        <p className="text-xs text-emerald-300/80">ค่าวัสดุ</p>
+                        <p className="text-xl font-semibold tabular-nums text-emerald-300">
+                          {sumMat.toLocaleString("th-TH", {
+                            maximumFractionDigits: 0,
                           })}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-amber-900/30 p-4 ring-1 ring-amber-500/30">
+                        <p className="text-xs text-amber-300/80">ค่าแรง</p>
+                        <p className="text-xl font-semibold tabular-nums text-amber-200">
+                          {sumLab.toLocaleString("th-TH", {
+                            maximumFractionDigits: 0,
+                          })}
+                        </p>
+                        <p className="mt-1 text-[10px] text-slate-500">
+                          รวม{" "}
+                          {(sumMat + sumLab).toLocaleString("th-TH", {
+                            maximumFractionDigits: 0,
+                          })}{" "}
+                          บาท
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </CardContent>
+            </Card>
 
-                          <tr>
-                            <td
-                              colSpan={spanLeft}
-                              className="pt-2 text-right text-slate-400"
-                            >
-                              รวมวัสดุ · {lv.level}
-                            </td>
-                            <td className="pt-2 text-right">
-                              {sumMat.toLocaleString()}
-                            </td>
-                            <td className="pt-2 text-right">0</td>
-                          </tr>
-                          <tr>
-                            <td
-                              colSpan={spanLeft}
-                              className="text-right text-slate-400"
-                            >
-                              รวมค่าแรง · {lv.level}
-                            </td>
-                            <td className="text-right">0</td>
-                            <td className="text-right">
-                              {sumLab.toLocaleString()}
-                            </td>
-                          </tr>
-                          <tr className="border-b border-slate-600">
-                            <td
-                              colSpan={spanLeft}
-                              className="pb-3 text-right font-medium"
-                            >
-                              รวม {lv.level}
-                            </td>
-                            <td
-                              colSpan={2}
-                              className="pb-3 text-right font-medium"
-                            >
-                              {(sumMat + sumLab).toLocaleString()}
-                            </td>
-                          </tr>
-                        </Fragment>
-                      );
-                    })}
+            <Card className="border-slate-700 bg-slate-900 text-slate-50">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base text-white">
+                  รายการวัสดุ · ค่าแรง แยกชั้น
+                </CardTitle>
+                <CardDescription className="text-slate-400">
+                  แก้จำนวนในช่องได้ · ขอบสีส้ม = แก้เอง · กดบันทึกไปยัง BOQ เพื่อเขียนกลับผลคำนวณ
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="overflow-x-auto rounded-lg border border-slate-700">
+                  <table className="w-full min-w-[800px] text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-700 bg-slate-800 text-slate-400">
+                        <th className="px-3 py-2 text-left">รายการ</th>
+                        <th className="px-3 py-2 text-left">ประเภท</th>
+                        <th className="px-3 py-2 text-right">จำนวน</th>
+                        <th className="px-3 py-2 text-left">หน่วย</th>
+                        {reportAsBar && (
+                          <th className="px-3 py-2 text-right">เทียบเส้น</th>
+                        )}
+                        <th className="px-3 py-2 text-right">ราคาวัสดุ</th>
+                        <th className="px-3 py-2 text-right">ราคาค่าแรง</th>
+                        <th className="px-3 py-2 text-right">เงินวัสดุ</th>
+                        <th className="px-3 py-2 text-right">เงินค่าแรง</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {reportByLevel.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={reportAsBar ? 9 : 8}
+                            className="px-3 py-8 text-center text-slate-400"
+                          >
+                            ยังไม่มีข้อมูล — ไป Check แล้ว Refresh ชิ้นงานก่อน
+                          </td>
+                        </tr>
+                      )}
 
-                    {reportByLevel.length > 0 &&
-                      (() => {
-                        const all = reportByLevel.flatMap((l) => l.rows);
-                        const sumMat = all
+                      {reportByLevel.map((lv) => {
+                        const sumMat = lv.rows
                           .filter((r) => r.item_type === "material")
-                          .reduce(
-                            (s, r) =>
-                              s +
-                              (reportWaste
-                                ? r.amount_with_waste
-                                : r.amount_raw),
-                            0
-                          );
-                        const sumLab = all
+                          .reduce((s, r) => s + reportAmtOf(r), 0);
+                        const sumLab = lv.rows
                           .filter((r) => r.item_type !== "material")
-                          .reduce(
-                            (s, r) =>
-                              s +
-                              (reportWaste
-                                ? r.amount_with_waste
-                                : r.amount_raw),
-                            0
-                          );
-                        const spanLeft = reportAsBar ? 7 : 6;
+                          .reduce((s, r) => s + reportAmtOf(r), 0);
+                        const spanAll = reportAsBar ? 9 : 8;
+
                         return (
-                          <>
-                            <tr>
+                          <Fragment key={lv.level}>
+                            <tr className="bg-slate-800/90">
                               <td
-                                colSpan={spanLeft}
-                                className="pt-4 text-right text-slate-400"
+                                colSpan={spanAll}
+                                className="px-3 py-2.5 text-sm font-semibold text-slate-200"
                               >
-                                รวมวัสดุทั้งอาคาร
+                                {lv.level}
                               </td>
-                              <td className="pt-4 text-right">
+                            </tr>
+
+                            {lv.rows.map((r, i) => {
+                              const isMat = r.item_type === "material";
+                              const qtyAuto = reportWaste
+                                ? r.quantity_with_waste
+                                : r.quantity_raw;
+                              const qty = reportQtyOf(r);
+                              const amt = reportAmtOf(r);
+                              const overridden = reportIsOverridden(r);
+                              if (qty === 0 && amt === 0 && qtyAuto === 0)
+                                return null;
+                              const bars = reportAsBar
+                                ? barFromKg(r, qty)
+                                : null;
+
+                              return (
+                                <tr
+                                  key={`${lv.level}-${i}`}
+                                  className="border-b border-slate-800"
+                                >
+                                  <td className="px-3 py-2">
+                                    <div>{r.item_name}</div>
+                                    {r.item_code ? (
+                                      <div className="text-xs text-slate-500">
+                                        {r.item_code}
+                                      </div>
+                                    ) : null}
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    <span
+                                      className={
+                                        isMat
+                                          ? "text-sky-400"
+                                          : "text-violet-400"
+                                      }
+                                    >
+                                      {isMat ? "วัสดุ" : "ค่าแรง"}
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-2 text-right">
+                                    <div className="inline-flex flex-col items-end gap-0.5">
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={
+                                          overridden
+                                            ? qtyOverrides[reportRowKey(r)]
+                                            : String(
+                                                Math.round(qty * 1000) / 1000
+                                              )
+                                        }
+                                        onChange={(e) =>
+                                          setReportQty(r, e.target.value)
+                                        }
+                                        className={`h-8 w-24 rounded border bg-slate-900 px-2 text-right text-sm tabular-nums ${
+                                          overridden
+                                            ? "border-amber-500 text-amber-200"
+                                            : "border-slate-600 text-slate-100"
+                                        }`}
+                                        title={
+                                          overridden
+                                            ? `แก้เอง · ค่าจากระบบ ${qtyAuto.toLocaleString()}`
+                                            : "ค่าจากระบบ — แก้ได้"
+                                        }
+                                      />
+                                      {overridden && (
+                                        <button
+                                          type="button"
+                                          className="text-[10px] text-sky-400 hover:underline"
+                                          onClick={() => setReportQty(r, "")}
+                                        >
+                                          รีเซ็ต ({qtyAuto.toLocaleString()})
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="px-3 py-2 text-slate-400">
+                                    {r.unit}
+                                  </td>
+                                  {reportAsBar && (
+                                    <td className="px-3 py-2 text-right text-slate-500">
+                                      {bars != null
+                                        ? `${bars.toFixed(2)} เส้น`
+                                        : "—"}
+                                    </td>
+                                  )}
+                                  <td className="px-3 py-2 text-right tabular-nums">
+                                    {(isMat ? r.unit_price : 0).toLocaleString()}
+                                  </td>
+                                  <td className="px-3 py-2 text-right tabular-nums">
+                                    {(isMat ? 0 : r.unit_price).toLocaleString()}
+                                  </td>
+                                  <td className="px-3 py-2 text-right tabular-nums text-sky-300/90">
+                                    {(isMat ? amt : 0).toLocaleString()}
+                                  </td>
+                                  <td className="px-3 py-2 text-right tabular-nums text-violet-300/90">
+                                    {(isMat ? 0 : amt).toLocaleString()}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+
+                            <tr className="border-b border-slate-700 bg-slate-900/50">
+                              <td
+                                colSpan={reportAsBar ? 7 : 6}
+                                className="px-3 py-2 text-right text-slate-400"
+                              >
+                                รวม · {lv.level}
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums text-sky-300">
                                 {sumMat.toLocaleString()}
                               </td>
-                              <td className="pt-4 text-right">0</td>
-                            </tr>
-                            <tr>
-                              <td
-                                colSpan={spanLeft}
-                                className="text-right text-slate-400"
-                              >
-                                รวมค่าแรงทั้งอาคาร
-                              </td>
-                              <td className="text-right">0</td>
-                              <td className="text-right">
+                              <td className="px-3 py-2 text-right tabular-nums text-violet-300">
                                 {sumLab.toLocaleString()}
                               </td>
                             </tr>
-                            <tr>
-                              <td
-                                colSpan={spanLeft}
-                                className="pb-2 text-right text-base font-semibold"
-                              >
-                                รวมทั้งหมด
-                              </td>
-                              <td
-                                colSpan={2}
-                                className="pb-2 text-right text-base font-semibold"
-                              >
-                                {(sumMat + sumLab).toLocaleString()}
-                              </td>
-                            </tr>
-                          </>
+                          </Fragment>
                         );
-                      })()}
-                  </tbody>
-                </table>
-              </div>
-            </CardContent>
-          </Card>
+                      })}
+
+                      {reportByLevel.length > 0 &&
+                        (() => {
+                          const all = reportByLevel.flatMap((l) => l.rows);
+                          const sumMat = all
+                            .filter((r) => r.item_type === "material")
+                            .reduce((s, r) => s + reportAmtOf(r), 0);
+                          const sumLab = all
+                            .filter((r) => r.item_type !== "material")
+                            .reduce((s, r) => s + reportAmtOf(r), 0);
+                          return (
+                            <>
+                              <tr className="bg-slate-800/80 font-semibold">
+                                <td
+                                  className="px-3 py-3"
+                                  colSpan={reportAsBar ? 7 : 6}
+                                >
+                                  รวมทั้งสิ้น
+                                </td>
+                                <td className="px-3 py-3 text-right tabular-nums text-sky-300">
+                                  {sumMat.toLocaleString()}
+                                </td>
+                                <td className="px-3 py-3 text-right tabular-nums text-violet-300">
+                                  {sumLab.toLocaleString()}
+                                </td>
+                              </tr>
+                              <tr className="bg-amber-950/40 font-semibold">
+                                <td
+                                  className="px-3 py-3"
+                                  colSpan={reportAsBar ? 7 : 6}
+                                >
+                                  รวมวัสดุ + ค่าแรง
+                                </td>
+                                <td
+                                  className="px-3 py-3 text-right tabular-nums text-amber-300"
+                                  colSpan={2}
+                                >
+                                  {(sumMat + sumLab).toLocaleString()}
+                                </td>
+                              </tr>
+                            </>
+                          );
+                        })()}
+                    </tbody>
+                  </table>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
         )}
+
         </main>
       </div>
     </div>
