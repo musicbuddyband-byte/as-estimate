@@ -13,6 +13,19 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  wallFinishQty,
+  wallLintelQty,
+  floorCeilingQtys,
+  floorCeilingAreaM2,
+  stairArchQtys,
+  normalizeStairArchModule,
+  type FloorCeilingModule,
+  type OpeningItem,
+  type WallPanel,
+  type OpeningKind,
+  type StairArchModule,
+} from "../arch/arch-types";
 
 type ItemRow = {
   item_code: string | null;
@@ -25,6 +38,7 @@ type ItemRow = {
   major: string;
   level: string;
   group: string;
+  subgroup?: string;
 };
 
 type DisplayRow = {
@@ -39,6 +53,7 @@ type DisplayRow = {
   major: string;
   level: string;
   group: string;
+  subgroup?: string;
 };
 
 type MasterLite = {
@@ -118,7 +133,45 @@ const GROUP_ORDER = [
   "หลังคา",
   "วัสดุหลังคา",
   "โครงหลังคา",
+  "ประตู & หน้าต่าง",
+  "ผนัง",
+  "พื้น",
+  "ฝ้าเพดาน",
+  "บันไดสถาปัตย์",
+  "ตกแต่ง",
 ];
+
+const ARCH_GROUP_ORDER = [
+  "ประตู & หน้าต่าง",
+  "ผนัง",
+  "พื้น",
+  "ฝ้าเพดาน",
+  "บันไดสถาปัตย์",
+  "ตกแต่ง",
+];
+
+const ARCH_SUBGROUP_ORDER = ["ประตู", "หน้าต่าง", "อื่น ๆ"];
+
+/** กลุ่มย่อยภายใต้ผนัง — เรียงตามลำดับงานจริง */
+const WALL_SUBGROUP_ORDER = [
+  "งานก่อ",
+  "เอ็น · ทับหลัง",
+  "จับเซี้ยม",
+  "งานฉาบ",
+  "งานทาสี",
+  "ตกแต่งผนัง",
+  "อื่น ๆ",
+];
+
+const WALL_FINISH_GROUP_LABEL: Record<string, string> = {
+  masonry: "งานก่อ",
+  plaster: "งานฉาบ",
+  pointing: "จับเซี้ยม",
+  paint: "งานทาสี",
+  finish: "ตกแต่งผนัง",
+  other: "อื่น ๆ",
+};
+
 
 const money = (n: number) =>
   n.toLocaleString("th-TH", {
@@ -344,6 +397,10 @@ export default function BoqClient({ projectId }: { projectId: string }) {
       { data: stairInputs },
       { data: roofElements },
       { data: roofInputs },
+      { data: archOpenings },
+      { data: archWalls },
+      { data: archFloorCeilings, error: archFcError },
+      { data: archStairsData },
       { data: masterItems },
     ] = await Promise.all([
       supabase.from("project_boq_entries").select("*").eq("project_id", projectId),
@@ -386,6 +443,22 @@ export default function BoqClient({ projectId }: { projectId: string }) {
         .select("*")
         .eq("project_id", projectId),
       supabase
+        .from("project_arch_openings")
+        .select("*")
+        .eq("project_id", projectId),
+      supabase
+        .from("project_arch_walls")
+        .select("*")
+        .eq("project_id", projectId),
+      supabase
+        .from("project_arch_floor_ceiling")
+        .select("*")
+        .eq("project_id", projectId),
+      supabase
+        .from("project_arch_stairs")
+        .select("*")
+        .eq("project_id", projectId),
+      supabase
         .from("master_items")
         .select(
           "id, code, name, unit, unit_price, item_type, standard_length, unit_weight"
@@ -395,6 +468,9 @@ export default function BoqClient({ projectId }: { projectId: string }) {
 
     if (entryError) {
       alert("อ่าน BOQ ไม่สำเร็จ: " + entryError.message);
+    }
+    if (archFcError) {
+      console.error("project_arch_floor_ceiling:", archFcError.message);
     }
 
     const masterMap = new Map<string, MasterLite>(
@@ -406,7 +482,8 @@ export default function BoqClient({ projectId }: { projectId: string }) {
     const addRow = (
       r: Record<string, unknown>,
       major: string,
-      group: string
+      group: string,
+      subgroup?: string
     ) => {
       const qty = waste
         ? Number(r.quantity_with_waste ?? r.quantity_raw) || 0
@@ -421,7 +498,8 @@ export default function BoqClient({ projectId }: { projectId: string }) {
       const itemName = String(r.item_name || "");
       const unit = String(r.unit || "");
       const itemId = r.item_id ? String(r.item_id) : "";
-      const key = `${major}|${level}|${group}|${itemId || itemName}|${unit}|${itemType}`;
+      const sg = subgroup || String(r.subgroup || "") || "";
+      const key = `${major}|${level}|${group}|${sg}|${itemId || itemName}|${unit}|${itemType}`;
 
       const found = map.get(key);
       if (!found) {
@@ -436,6 +514,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
           major,
           level,
           group,
+          subgroup: sg || undefined,
         });
       } else {
         found.quantity += qty;
@@ -451,7 +530,8 @@ export default function BoqClient({ projectId }: { projectId: string }) {
       fallbackUnit: string,
       level: string,
       group: string,
-      major = "roof"
+      major = "roof",
+      subgroup?: string
     ) => {
       if (!itemId || qty <= 0) return;
       const item = masterMap.get(itemId);
@@ -470,18 +550,50 @@ export default function BoqClient({ projectId }: { projectId: string }) {
           amount_raw: amount,
           amount_with_waste: amount,
           level_name: level,
+          subgroup: subgroup || "",
         },
         major,
-        group
+        group,
+        subgroup
       );
     };
 
+    const normalizeArchGroup = (g: string) => {
+      const t = (g || "").trim();
+      if (!t) return "อื่นๆ";
+      if (
+        t.startsWith("ประตู") ||
+        (t.includes("ประตู") && t.includes("หน้าต่าง")) ||
+        t.startsWith("ประตู·")
+      )
+        return "ประตู & หน้าต่าง";
+      if (t.startsWith("ผนัง")) return "ผนัง";
+      // แยกพื้น / ฝ้าเพดาน (รองรับข้อมูลเก่าที่รวมกัน)
+      if (
+        t === "ฝ้าเพดาน" ||
+        t.startsWith("ฝ้า") ||
+        t.includes("ฝ้าเพดาน")
+      )
+        return "ฝ้าเพดาน";
+      if (
+        t === "พื้น" ||
+        t.includes("พื้น &") ||
+        t.includes("พื้นและฝ้า") ||
+        t.includes("พื้น & ฝ้า")
+      )
+        return "พื้น";
+      if (t.includes("บันได") && !t.includes("โครงสร้าง"))
+        return "บันไดสถาปัตย์";
+      return t;
+    };
+
     for (const r of boqEntries || []) {
-      addRow(
-        r as Record<string, unknown>,
-        String((r as { major?: string }).major || "structure"),
-        String((r as { group_name?: string }).group_name || "อื่นๆ")
+      const major = String((r as { major?: string }).major || "structure");
+      let group = String(
+        (r as { group_name?: string }).group_name || "อื่นๆ"
       );
+      if (major === "arch") group = normalizeArchGroup(group);
+      addRow(r as Record<string, unknown>, major, group);
     }
     for (const r of footingData || []) {
       const row = r as Record<string, unknown>;
@@ -688,10 +800,538 @@ export default function BoqClient({ projectId }: { projectId: string }) {
       }
     }
 
-    const groupMap = new Map<string, DisplayRow>();
+    // ========== สถาปัตยกรรม: ประตู · หน้าต่าง ==========
+    for (const row of archOpenings || []) {
+      const r = row as Record<string, unknown>;
+      const payload = (r.payload || {}) as {
+        symbol?: string;
+        name?: string;
+        kind?: string;
+        qty?: string | number;
+        qty_override?: string | number;
+        parts?: {
+          key?: string;
+          label?: string;
+          enabled?: boolean;
+          mat_id?: string;
+          lab_id?: string;
+          qty_per?: string | number;
+          waste?: string | number;
+        }[];
+      };
+      const level = String(r.level_name || payload.name || "ไม่ระบุชั้น");
+      const symbol = String(r.symbol || payload.symbol || r.name || "ช่องเปิด");
+      const sets = (() => {
+        if (
+          payload.qty_override != null &&
+          String(payload.qty_override).trim() !== ""
+        ) {
+          return toNum(payload.qty_override);
+        }
+        return Math.max(0, toNum(r.qty ?? payload.qty, 1));
+      })();
+      if (sets <= 0) continue;
+
+      const group = "ประตู & หน้าต่าง";
+      const kind = String(r.kind || payload.kind || "door");
+      const subgroup =
+        kind === "window" ? "หน้าต่าง" : kind === "other" ? "อื่น ๆ" : "ประตู";
+      const parts =
+        Array.isArray(payload.parts) && payload.parts.length > 0
+          ? payload.parts
+          : [];
+
+      for (const p of parts) {
+        if (!p?.enabled) continue;
+        const per = toNum(p.qty_per, 1);
+        const waste = Math.max(1, toNum(p.waste, 1));
+        const qty = per * sets * waste;
+        if (qty <= 0) continue;
+        const partLabel = p.label || p.key || "ชิ้นส่วน";
+        if (p.mat_id) {
+          addFromMaster(
+            p.mat_id,
+            qty,
+            `${partLabel} · ${symbol}`,
+            "ชิ้น",
+            level,
+            group,
+            "arch",
+            subgroup
+          );
+        }
+        if (p.lab_id) {
+          addFromMaster(
+            p.lab_id,
+            qty,
+            `ค่าแรง · ${partLabel} · ${symbol}`,
+            "ชิ้น",
+            level,
+            group,
+            "arch",
+            subgroup
+          );
+        }
+      }
+    }
+
+    
+    // ========== สถาปัตยกรรม: ผนัง (ก่อ · ฉาบ · ทับหลัง · ตกแต่ง) ==========
+    const archOpeningItems: OpeningItem[] = (archOpenings || []).map((row) => {
+      const r = row as Record<string, unknown>;
+      const payload = (r.payload || {}) as Partial<OpeningItem>;
+      return {
+        id: String(r.id),
+        kind: (r.kind as OpeningKind) || payload.kind || "door",
+        symbol: String(r.symbol || payload.symbol || ""),
+        name: String(r.name || payload.name || ""),
+        zone: String(r.zone || payload.zone || ""),
+        level_name: String(r.level_name || payload.level_name || ""),
+        width_m: String(r.width_m ?? payload.width_m ?? ""),
+        height_m: String(r.height_m ?? payload.height_m ?? ""),
+        qty: String(r.qty ?? payload.qty ?? "1"),
+        qty_auto: payload.qty_auto !== false,
+        notes: String(payload.notes || ""),
+        parts: Array.isArray(payload.parts) ? payload.parts : [],
+        qty_override: payload.qty_override,
+      };
+    });
+
+    for (const row of archWalls || []) {
+      const r = row as Record<string, unknown>;
+      const payload = (r.payload || {}) as Partial<WallPanel>;
+      const panel = {
+        id: String(r.id),
+        symbol: String(payload.symbol || "W"),
+        name: String(r.name || payload.name || "ผนัง"),
+        level_name: String(r.level_name || payload.level_name || "ไม่ระบุชั้น"),
+        zone: String(r.zone || payload.zone || ""),
+        area_mode: payload.area_mode || "from_dims",
+        length_m: String(payload.length_m ?? ""),
+        height_m: String(payload.height_m ?? ""),
+        triangle_height_m: String(payload.triangle_height_m ?? ""),
+        area_m2: String(payload.area_m2 ?? ""),
+        opening_ids: Array.isArray(payload.opening_ids)
+          ? payload.opening_ids
+          : [],
+        deduct_extra_m2: String(payload.deduct_extra_m2 ?? "0"),
+        lintels: Array.isArray(payload.lintels) ? payload.lintels : [],
+        finishes: Array.isArray(payload.finishes) ? payload.finishes : [],
+        notes: String(payload.notes || ""),
+      } as WallPanel;
+
+      const level = panel.level_name || "ไม่ระบุชั้น";
+      const panelTag = panel.symbol || panel.name || "ผนัง";
+      const group = "ผนัง";
+
+      for (const f of panel.finishes || []) {
+        if (!f?.enabled) continue;
+        const { qty, unit } = wallFinishQty(f, panel, archOpeningItems);
+        if (qty <= 0) continue;
+        const label = f.label || "ผิวผนัง";
+        const subgroup =
+          WALL_FINISH_GROUP_LABEL[String(f.group || "other")] || "อื่น ๆ";
+        if (f.mat_id) {
+          addFromMaster(
+            f.mat_id,
+            qty,
+            `${label} · ${panelTag}`,
+            unit,
+            level,
+            group,
+            "arch",
+            subgroup
+          );
+        }
+        if (f.lab_id) {
+          addFromMaster(
+            f.lab_id,
+            qty,
+            `ค่าแรง · ${label} · ${panelTag}`,
+            unit,
+            level,
+            group,
+            "arch",
+            subgroup
+          );
+        }
+      }
+
+      for (const l of panel.lintels || []) {
+        if (!l?.enabled) continue;
+        const { qty, unit } = wallLintelQty(l, panel, archOpeningItems);
+        if (qty <= 0) continue;
+        const label = l.label || "เอ็น/ทับหลัง";
+        const subgroup = "เอ็น · ทับหลัง";
+        if (l.mat_id) {
+          addFromMaster(
+            l.mat_id,
+            qty,
+            `${label} · ${panelTag}`,
+            unit,
+            level,
+            group,
+            "arch",
+            subgroup
+          );
+        }
+        if (l.lab_id) {
+          addFromMaster(
+            l.lab_id,
+            qty,
+            `ค่าแรง · ${label} · ${panelTag}`,
+            unit,
+            level,
+            group,
+            "arch",
+            subgroup
+          );
+        }
+      }
+    }
+
+
+    // ========== สถาปัตยกรรม: พื้น / ฝ้าเพดาน (แยกกลุ่ม) ==========
+    try {
+      const fcRows = archFloorCeilings || [];
+      for (const row of fcRows) {
+        const r = row as Record<string, unknown>;
+        let payload: Partial<FloorCeilingModule> = {};
+        const rawPayload = r.payload;
+        if (typeof rawPayload === "string") {
+          try {
+            payload = JSON.parse(rawPayload) as Partial<FloorCeilingModule>;
+          } catch {
+            payload = {};
+          }
+        } else if (rawPayload && typeof rawPayload === "object") {
+          payload = rawPayload as Partial<FloorCeilingModule>;
+        }
+
+        const width_m = String(payload.width_m ?? "");
+        const length_m = String(payload.length_m ?? "");
+        const qty_sets = String(payload.qty_sets ?? "1");
+        const area_m2 = String(r.area_m2 ?? payload.area_m2 ?? "");
+        const kind =
+          (r.kind as FloorCeilingModule["kind"]) || payload.kind || "both";
+        const waste_floor = String(payload.waste_floor ?? "1.05");
+        const waste_ceiling = String(payload.waste_ceiling ?? "1.05");
+
+        const mod = {
+          ...payload,
+          id: String(r.id),
+          name: String(r.name || payload.name || "ห้อง"),
+          level_name: String(r.level_name || payload.level_name || "ไม่ระบุชั้น"),
+          kind,
+          area_m2,
+          waste_floor,
+          waste_ceiling,
+          width_m,
+          length_m,
+          qty_sets,
+          mat_floor_id: String(payload.mat_floor_id || ""),
+          lab_floor_id: String(payload.lab_floor_id || ""),
+          mat_ceiling_id: String(payload.mat_ceiling_id || ""),
+          lab_ceiling_id: String(payload.lab_ceiling_id || ""),
+          skirting: {
+            enabled: false,
+            mode: "perimeter" as const,
+            length_m: "",
+            mat_id: "",
+            lab_id: "",
+            waste: "1.05",
+            ...(payload.skirting || {}),
+          },
+          cornice: {
+            enabled: false,
+            mode: "perimeter" as const,
+            length_m: "",
+            mat_id: "",
+            lab_id: "",
+            waste: "1.05",
+            ...(payload.cornice || {}),
+          },
+          ceiling_frame: {
+            enabled: false,
+            mode: "rate" as const,
+            rate_per_m2: "1.2",
+            mat_id: "",
+            lab_id: "",
+            waste: "1.05",
+            ...(payload.ceiling_frame || {}),
+          },
+        } as FloorCeilingModule;
+
+        let qtys = {
+          area: 0,
+          floor: 0,
+          ceiling: 0,
+          skirting: 0,
+          cornice: 0,
+          frame: 0,
+        };
+        try {
+          qtys = floorCeilingQtys(mod);
+        } catch {
+          const w = toNum(width_m);
+          const l = toNum(length_m);
+          const qset = Math.max(1, toNum(qty_sets, 1));
+          const area = w > 0 && l > 0 ? w * l * qset : toNum(area_m2);
+          const perim = w > 0 && l > 0 ? 2 * (w + l) * qset : 0;
+          qtys = {
+            area,
+            floor:
+              (kind === "floor" || kind === "both") && area > 0
+                ? area * Math.max(1, toNum(waste_floor, 1))
+                : 0,
+            ceiling:
+              (kind === "ceiling" || kind === "both") && area > 0
+                ? area * Math.max(1, toNum(waste_ceiling, 1))
+                : 0,
+            skirting: 0,
+            cornice: 0,
+            frame: 0,
+          };
+          if (mod.skirting?.enabled) {
+            const len =
+              mod.skirting.mode === "perimeter"
+                ? perim
+                : toNum(mod.skirting.length_m);
+            qtys.skirting = len * Math.max(1, toNum(mod.skirting.waste, 1));
+          }
+          if (mod.cornice?.enabled) {
+            const len =
+              mod.cornice.mode === "perimeter"
+                ? perim
+                : toNum(mod.cornice.length_m);
+            qtys.cornice = len * Math.max(1, toNum(mod.cornice.waste, 1));
+          }
+          if (
+            mod.ceiling_frame?.enabled &&
+            (kind === "ceiling" || kind === "both")
+          ) {
+            const waste = Math.max(1, toNum(mod.ceiling_frame.waste, 1));
+            qtys.frame =
+              mod.ceiling_frame.mode === "rate"
+                ? area * toNum(mod.ceiling_frame.rate_per_m2, 0) * waste
+                : area * waste;
+          }
+        }
+
+        if (qtys.area <= 0 && toNum(r.area_m2) > 0) {
+          const area = toNum(r.area_m2);
+          qtys.area = area;
+          if (kind === "floor" || kind === "both") {
+            qtys.floor = area * Math.max(1, toNum(waste_floor, 1));
+          }
+          if (kind === "ceiling" || kind === "both") {
+            qtys.ceiling = area * Math.max(1, toNum(waste_ceiling, 1));
+          }
+        }
+
+        const level = mod.level_name || "ไม่ระบุชั้น";
+        const room = mod.name || "ห้อง";
+
+        const push = (
+          itemId: string,
+          qty: number,
+          label: string,
+          unit: string,
+          group: string,
+          subgroup: string
+        ) => {
+          const id = String(itemId || "").trim();
+          if (!id || !(qty > 0)) return;
+          addFromMaster(
+            id,
+            qty,
+            `${label} · ${room}`,
+            unit,
+            level,
+            group,
+            "arch",
+            subgroup
+          );
+        };
+
+        // กลุ่ม พื้น
+        if (kind === "floor" || kind === "both") {
+          push(mod.mat_floor_id, qtys.floor, "พื้น", "ตร.ม.", "พื้น", "พื้น");
+          push(mod.lab_floor_id, qtys.floor, "ค่าแรงพื้น", "ตร.ม.", "พื้น", "พื้น");
+        }
+        if (mod.skirting?.enabled) {
+          push(
+            mod.skirting.mat_id,
+            qtys.skirting,
+            "บัวพื้น",
+            "ม.",
+            "พื้น",
+            "บัวพื้น"
+          );
+          push(
+            mod.skirting.lab_id,
+            qtys.skirting,
+            "ค่าแรงบัวพื้น",
+            "ม.",
+            "พื้น",
+            "บัวพื้น"
+          );
+        }
+
+        // กลุ่ม ฝ้าเพดาน
+        if (kind === "ceiling" || kind === "both") {
+          push(
+            mod.mat_ceiling_id,
+            qtys.ceiling,
+            "ฝ้า",
+            "ตร.ม.",
+            "ฝ้าเพดาน",
+            "ฝ้า"
+          );
+          push(
+            mod.lab_ceiling_id,
+            qtys.ceiling,
+            "ค่าแรงฝ้า",
+            "ตร.ม.",
+            "ฝ้าเพดาน",
+            "ฝ้า"
+          );
+        }
+        if (mod.cornice?.enabled) {
+          push(
+            mod.cornice.mat_id,
+            qtys.cornice,
+            "บัวฝ้า",
+            "ม.",
+            "ฝ้าเพดาน",
+            "บัวฝ้า"
+          );
+          push(
+            mod.cornice.lab_id,
+            qtys.cornice,
+            "ค่าแรงบัวฝ้า",
+            "ม.",
+            "ฝ้าเพดาน",
+            "บัวฝ้า"
+          );
+        }
+        if (mod.ceiling_frame?.enabled) {
+          const u = mod.ceiling_frame.mode === "rate" ? "ท่อน" : "ตร.ม.";
+          push(
+            mod.ceiling_frame.mat_id,
+            qtys.frame,
+            "โครงฝ้า",
+            u,
+            "ฝ้าเพดาน",
+            "โครงฝ้า"
+          );
+          push(
+            mod.ceiling_frame.lab_id,
+            qtys.frame,
+            "ค่าแรงโครงฝ้า",
+            u,
+            "ฝ้าเพดาน",
+            "โครงฝ้า"
+          );
+        }
+      }
+    } catch (fcErr) {
+      console.error("BOQ floor/ceiling aggregate failed", fcErr);
+    }
+
+    // ========== สถาปัตยกรรม: บันได ==========
+    try {
+      for (const row of archStairsData || []) {
+        const r = row as Record<string, unknown>;
+        let payload: Partial<StairArchModule> = {};
+        const rawPayload = r.payload;
+        if (typeof rawPayload === "string") {
+          try {
+            payload = JSON.parse(rawPayload) as Partial<StairArchModule>;
+          } catch {
+            payload = {};
+          }
+        } else if (rawPayload && typeof rawPayload === "object") {
+          payload = rawPayload as Partial<StairArchModule>;
+        }
+        const mod = normalizeStairArchModule({
+          ...payload,
+          id: String(r.id),
+          name: String(r.name || payload.name || "บันได"),
+          level_name: String(r.level_name || payload.level_name || "ไม่ระบุชั้น"),
+        });
+        const q = stairArchQtys(mod);
+        const level = mod.level_name || "ไม่ระบุชั้น";
+        const tag = mod.name || "บันได";
+        const group = "บันไดสถาปัตย์";
+
+        const push = (
+          itemId: string,
+          qty: number,
+          label: string,
+          unit: string,
+          subgroup: string
+        ) => {
+          const id = String(itemId || "").trim();
+          if (!id || !(qty > 0)) return;
+          addFromMaster(
+            id,
+            qty,
+            `${label} · ${tag}`,
+            unit,
+            level,
+            group,
+            "arch",
+            subgroup
+          );
+        };
+
+        if (mod.tread?.enabled) {
+          push(mod.tread.mat_id, q.tread, "ลูกนอน", q.tread_unit, "ลูกนอน");
+          push(mod.tread.lab_id, q.tread, "ค่าแรงลูกนอน", q.tread_unit, "ลูกนอน");
+        }
+        if (mod.riser?.enabled) {
+          push(mod.riser.mat_id, q.riser, "ลูกตั้ง", q.riser_unit, "ลูกตั้ง");
+          push(mod.riser.lab_id, q.riser, "ค่าแรงลูกตั้ง", q.riser_unit, "ลูกตั้ง");
+        }
+        if (mod.landing?.enabled) {
+          push(mod.landing.mat_id, q.landing, "ผิวชานพัก", "ตร.ม.", "ผิวชานพัก");
+          push(mod.landing.lab_id, q.landing, "ค่าแรงผิวชานพัก", "ตร.ม.", "ผิวชานพัก");
+        }
+        if (mod.nosing?.enabled) {
+          push(mod.nosing.mat_id, q.nosing, "จมูกบันได", "ม.", "จมูกบันได");
+          push(mod.nosing.lab_id, q.nosing, "ค่าแรงจมูกบันได", "ม.", "จมูกบันได");
+        }
+        if (mod.handrail?.enabled) {
+          push(mod.handrail.mat_id, q.handrail, "ราวบันได", "ม.", "ราวบันได");
+          push(mod.handrail.lab_id, q.handrail, "ค่าแรงราวบันได", "ม.", "ราวบันได");
+        }
+        if (mod.stringer_trim?.enabled) {
+          push(
+            mod.stringer_trim.mat_id,
+            q.stringer_trim,
+            "บัวข้างบันได",
+            "ม.",
+            "บัวข้างบันได"
+          );
+          push(
+            mod.stringer_trim.lab_id,
+            q.stringer_trim,
+            "ค่าแรงบัวข้างบันได",
+            "ม.",
+            "บัวข้างบันได"
+          );
+        }
+      }
+    } catch (stErr) {
+      console.error("BOQ arch stair aggregate failed", stErr);
+    }
+
+
+        const groupMap = new Map<string, DisplayRow>();
 
     for (const r of map.values()) {
-      const key = `${r.major}|${r.level}|${r.group}|${(r.item_name || "")
+      const key = `${r.major}|${r.level}|${r.group}|${r.subgroup || ""}|${(r.item_name || "")
         .trim()
         .toLowerCase()}|${(r.unit || "").trim().toLowerCase()}`;
 
@@ -709,6 +1349,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
           major: r.major,
           level: r.level,
           group: r.group,
+          subgroup: r.subgroup,
         });
       } else {
         if (r.item_type === "material") {
@@ -729,6 +1370,15 @@ export default function BoqClient({ projectId }: { projectId: string }) {
     const merged = Array.from(groupMap.values()).sort((a, b) => {
       const lv = a.level.localeCompare(b.level, "th");
       if (lv !== 0) return lv;
+      // หมวดสถาปัตย์ใช้ลำดับกลุ่มเฉพาะ
+      if (a.major === "arch" || b.major === "arch") {
+        const ia = ARCH_GROUP_ORDER.indexOf(a.group);
+        const ib = ARCH_GROUP_ORDER.indexOf(b.group);
+        if (ia !== -1 || ib !== -1) {
+          const d = (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+          if (d !== 0) return d;
+        }
+      }
       const ia = GROUP_ORDER.indexOf(a.group);
       const ib = GROUP_ORDER.indexOf(b.group);
       if (ia !== -1 || ib !== -1) {
@@ -737,6 +1387,20 @@ export default function BoqClient({ projectId }: { projectId: string }) {
       }
       const gp = a.group.localeCompare(b.group, "th");
       if (gp !== 0) return gp;
+      const subOrder =
+        a.group === "ผนัง" || b.group === "ผนัง"
+          ? WALL_SUBGROUP_ORDER
+          : a.group === "พื้น" || b.group === "พื้น"
+            ? ["พื้น", "บัวพื้น", "อื่น ๆ"]
+            : a.group === "ฝ้าเพดาน" || b.group === "ฝ้าเพดาน"
+              ? ["ฝ้า", "บัวฝ้า", "โครงฝ้า", "อื่น ๆ"]
+              : ARCH_SUBGROUP_ORDER;
+      const sa = subOrder.indexOf(a.subgroup || "");
+      const sb = subOrder.indexOf(b.subgroup || "");
+      if (sa !== -1 || sb !== -1) {
+        const d = (sa === -1 ? 999 : sa) - (sb === -1 ? 999 : sb);
+        if (d !== 0) return d;
+      }
       return (a.item_name || "").localeCompare(b.item_name || "", "th");
     });
 
@@ -773,13 +1437,20 @@ export default function BoqClient({ projectId }: { projectId: string }) {
       );
     }, 0);
 
-  const sortGroups = (list: DisplayRow[]) =>
+  const sortGroups = (list: DisplayRow[], majorKey?: string) =>
     Array.from(new Set(list.map((r) => `${r.level}|||${r.group}`))).sort(
       (a, b) => {
         const [la, ga] = a.split("|||");
         const [lb, gb] = b.split("|||");
         const lv = la.localeCompare(lb, "th");
         if (lv !== 0) return lv;
+        if (majorKey === "arch") {
+          const ia = ARCH_GROUP_ORDER.indexOf(ga);
+          const ib = ARCH_GROUP_ORDER.indexOf(gb);
+          if (ia !== -1 || ib !== -1) {
+            return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+          }
+        }
         const ia = GROUP_ORDER.indexOf(ga);
         const ib = GROUP_ORDER.indexOf(gb);
         if (ia !== -1 || ib !== -1) {
@@ -805,171 +1476,396 @@ export default function BoqClient({ projectId }: { projectId: string }) {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <p className="text-slate-500">กำลังโหลด...</p>
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-400">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-pulse rounded-full border-2 border-sky-500/40 border-t-sky-400" />
+          <p className="text-sm">กำลังโหลด BOQ...</p>
+        </div>
       </div>
     );
   }
 
+  const thCls =
+    "px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400";
+  const tdCls = "px-3 py-2.5 text-sm text-slate-200";
+  const moneyCls = "px-3 py-2.5 text-right text-sm tabular-nums text-slate-100";
+
   return (
-    <div className="min-h-screen bg-slate-50 flex print:block print:bg-white">
-      <div className="print:hidden" />
-      <div className="flex-1 min-w-0 print:w-full">
-        <header className="bg-white border-b sticky top-0 z-10 print:hidden">
-          <div className="max-w-5xl mx-auto px-4 py-3 pl-16 lg:pl-4 flex justify-between gap-3">
-            <div>
-              <h1 className="text-lg font-semibold text-slate-800">BOQ รวม</h1>
-              <p className="text-xs text-slate-400">{projectName}</p>
+    <div className="min-h-screen bg-slate-950 text-slate-100 print:bg-white print:text-slate-900">
+      <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md print:hidden">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 pl-16 lg:pl-4">
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight text-white">
+              BOQ รวม
+            </h1>
+            <p className="text-xs text-slate-500">{projectName || "โปรเจกต์"}</p>
+          </div>
+          <Button
+            size="sm"
+            className="bg-sky-600 text-white hover:bg-sky-500"
+            onClick={() => window.print()}
+          >
+            ปริ้น / PDF
+          </Button>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl space-y-5 px-4 py-6 print:max-w-none print:px-0 print:py-0">
+        {/* หัวกระดาษ */}
+        <section className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80 print:border-slate-300 print:bg-white">
+          <div className="border-b border-slate-800 px-5 py-3 print:hidden">
+            <p className="text-sm font-medium text-white">หัวกระดาษเสนอราคา</p>
+            <p className="text-[11px] text-slate-500">
+              ใช้ร่วมทุกหน้าที่ปริ้นของโปรเจกต์นี้
+            </p>
+          </div>
+          <div className="space-y-3 p-5">
+            <div className="mb-4 hidden space-y-1 text-center print:block">
+              <h1 className="text-lg font-semibold">รายการประมาณราคา BOQ</h1>
+              <p>โครงการ: {projectName || "-"}</p>
+              <p>ลูกค้า: {clientName || "-"}</p>
+              <p>สถานที่: {siteAddress || "-"}</p>
+              <p>
+                ผู้เสนอราคา: {preparedBy || "-"} · วันที่: {estimateDate || "-"}
+              </p>
             </div>
-            <Button size="sm" onClick={() => window.print()}>
-              ปริ้น / PDF
+            <div className="grid gap-3 sm:grid-cols-2 print:hidden">
+              <div className="space-y-1.5">
+                <Label className="text-xs text-slate-400">ชื่อลูกค้า</Label>
+                <Input
+                  value={clientName}
+                  onChange={(e) => setClientName(e.target.value)}
+                  className="h-9 border-slate-700 bg-slate-950 text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs text-slate-400">สถานที่</Label>
+                <Input
+                  value={siteAddress}
+                  onChange={(e) => setSiteAddress(e.target.value)}
+                  className="h-9 border-slate-700 bg-slate-950 text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs text-slate-400">ผู้เสนอราคา</Label>
+                <Input
+                  value={preparedBy}
+                  onChange={(e) => setPreparedBy(e.target.value)}
+                  className="h-9 border-slate-700 bg-slate-950 text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs text-slate-400">วันที่</Label>
+                <Input
+                  type="date"
+                  value={estimateDate}
+                  onChange={(e) => setEstimateDate(e.target.value)}
+                  className="h-9 border-slate-700 bg-slate-950 text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs text-slate-400">ค่าดำเนินการ %</Label>
+                <Input
+                  value={overheadPercent}
+                  onChange={(e) => setOverheadPercent(e.target.value)}
+                  className="h-9 border-slate-700 bg-slate-950 text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs text-slate-400">ภาษี %</Label>
+                <Input
+                  value={vatPercent}
+                  onChange={(e) => setVatPercent(e.target.value)}
+                  className="h-9 border-slate-700 bg-slate-950 text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs text-slate-400">ส่วนลด (บาท)</Label>
+                <Input
+                  value={discountAmount}
+                  onChange={(e) => setDiscountAmount(e.target.value)}
+                  className="h-9 border-slate-700 bg-slate-950 text-slate-100"
+                />
+              </div>
+            </div>
+            <Button
+              size="sm"
+              className="bg-slate-100 text-slate-900 hover:bg-white print:hidden"
+              onClick={saveHead}
+              disabled={savingHead}
+            >
+              {savingHead ? "กำลังบันทึก..." : "บันทึกหัวกระดาษ"}
             </Button>
           </div>
-        </header>
+        </section>
 
-        <main className="max-w-5xl mx-auto px-4 py-6 space-y-4 print:max-w-none print:px-0 print:py-0">
-          <Card className="print:shadow-none print:border-0">
-            <CardHeader className="print:hidden">
-              <CardTitle className="text-base">หัวกระดาษเสนอราคา</CardTitle>
-              <CardDescription>
-                ใช้ร่วมทุกหน้าที่ปริ้นของโปรเจกต์นี้
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="hidden print:block text-center space-y-1 mb-4">
-                <h1 className="text-lg font-semibold">รายการประมาณราคา BOQ</h1>
-                <p>โครงการ: {projectName || "-"}</p>
-                <p>ลูกค้า: {clientName || "-"}</p>
-                <p>สถานที่: {siteAddress || "-"}</p>
-                <p>
-                  ผู้เสนอราคา: {preparedBy || "-"} · วันที่:{" "}
-                  {estimateDate || "-"}
-                </p>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2 print:hidden">
-                <div className="space-y-1">
-                  <Label>ชื่อลูกค้า</Label>
-                  <Input
-                    value={clientName}
-                    onChange={(e) => setClientName(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>สถานที่</Label>
-                  <Input
-                    value={siteAddress}
-                    onChange={(e) => setSiteAddress(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>ผู้เสนอราคา</Label>
-                  <Input
-                    value={preparedBy}
-                    onChange={(e) => setPreparedBy(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>วันที่</Label>
-                  <Input
-                    type="date"
-                    value={estimateDate}
-                    onChange={(e) => setEstimateDate(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>ค่าดำเนินการ %</Label>
-                  <Input
-                    value={overheadPercent}
-                    onChange={(e) => setOverheadPercent(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>ภาษี %</Label>
-                  <Input
-                    value={vatPercent}
-                    onChange={(e) => setVatPercent(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>ส่วนลด (บาท)</Label>
-                  <Input
-                    value={discountAmount}
-                    onChange={(e) => setDiscountAmount(e.target.value)}
-                  />
-                </div>
-              </div>
-              <Button
-                size="sm"
-                className="print:hidden"
-                onClick={saveHead}
-                disabled={savingHead}
+        {/* KPI */}
+        <div className="grid grid-cols-2 gap-3 print:hidden lg:grid-cols-4">
+          {[
+            {
+              label: "ค่าวัสดุ",
+              value: money(mat),
+              accent: "border-sky-500/30 from-sky-500/15 to-transparent text-sky-200",
+            },
+            {
+              label: "ค่าแรง",
+              value: money(lab),
+              accent:
+                "border-amber-500/30 from-amber-500/15 to-transparent text-amber-200",
+            },
+            {
+              label: "ฐาน (วัสดุ+แรง)",
+              value: money(base),
+              accent:
+                "border-violet-500/30 from-violet-500/15 to-transparent text-violet-200",
+            },
+            {
+              label: "รวมมูลค่าก่อสร้าง",
+              value: money(grand),
+              accent:
+                "border-emerald-500/40 from-emerald-500/20 to-transparent text-emerald-200",
+            },
+          ].map((k) => (
+            <div
+              key={k.label}
+              className={`rounded-2xl border bg-gradient-to-br px-4 py-3.5 ${k.accent}`}
+            >
+              <p className="text-[11px] font-medium text-slate-400">{k.label}</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums tracking-tight">
+                {k.value}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        {/* tabs */}
+        <div className="flex flex-wrap gap-2 print:hidden">
+          <div className="flex rounded-xl border border-slate-800 bg-slate-900 p-1">
+            {(
+              [
+                ["summary", "สรุปโครงการ"],
+                ["detail", "รายละเอียดตามหมวด"],
+              ] as const
+            ).map(([k, lab]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setView(k)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  view === k
+                    ? "bg-sky-600 text-white shadow"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
               >
-                {savingHead ? "กำลังบันทึก..." : "บันทึกหัวกระดาษ"}
-              </Button>
-            </CardContent>
-          </Card>
-
-          <div className="flex flex-wrap gap-2 print:hidden">
-            <Button
-              size="sm"
-              variant={view === "summary" ? "default" : "outline"}
-              onClick={() => setView("summary")}
-            >
-              สรุปโครงการ
-            </Button>
-            <Button
-              size="sm"
-              variant={view === "detail" ? "default" : "outline"}
-              onClick={() => setView("detail")}
-            >
-              รายละเอียดตามหมวด
-            </Button>
-            <Button
-              size="sm"
-              variant={waste ? "outline" : "default"}
+                {lab}
+              </button>
+            ))}
+          </div>
+          <div className="flex rounded-xl border border-slate-800 bg-slate-900 p-1">
+            <button
+              type="button"
               onClick={() => setWaste(false)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                !waste
+                  ? "bg-slate-100 text-slate-900"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
             >
               ไม่เผื่อ
-            </Button>
-            <Button
-              size="sm"
-              variant={waste ? "default" : "outline"}
+            </button>
+            <button
+              type="button"
               onClick={() => setWaste(true)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                waste
+                  ? "bg-slate-100 text-slate-900"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
             >
               เผื่อเสียหาย
-            </Button>
+            </button>
           </div>
+        </div>
 
-          <Card className="print:shadow-none print:border-0">
-            <CardContent className="pt-4 overflow-x-auto">
+        {/* table card */}
+        <section className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 shadow-xl shadow-black/20 print:border-slate-300 print:bg-white print:shadow-none">
+          <div className="overflow-x-auto">
               {view === "summary" ? (
-                <table className="w-full text-sm min-w-[720px]">
+                <table className="w-full min-w-[720px] border-collapse text-sm">
                   <thead>
-                    <tr className="border-b bg-slate-100 text-left">
-                      <th className="py-2 px-2 w-20">ลำดับ</th>
-                      <th className="py-2 px-2">รายการ</th>
-                      <th className="py-2 px-2 text-right">ค่าวัสดุ</th>
-                      <th className="py-2 px-2 text-right">ค่าแรง</th>
-                      <th className="py-2 px-2 text-right">รวม</th>
+                    <tr className="border-b border-slate-800 bg-slate-950/80 text-left">
+                      <th className={`${thCls} w-20`}>ลำดับ</th>
+                      <th className={thCls}>รายการ</th>
+                      <th className={`${thCls} text-right`}>ค่าวัสดุ</th>
+                      <th className={`${thCls} text-right`}>ค่าแรง</th>
+                      <th className={`${thCls} text-right`}>รวม</th>
                     </tr>
                   </thead>
                   <tbody>
                     {MAJORS.flatMap((major, mi) => {
                       const list = rows.filter((r) => r.major === major.key);
-                      const groups = sortGroups(list);
                       const mMat = sumOf(list, "material");
                       const mLab = sumOf(list, "labor");
+
+                      if (major.key === "arch") {
+                        const levels = Array.from(
+                          new Set(list.map((r) => r.level))
+                        ).sort((a, b) => a.localeCompare(b, "th"));
+
+                        return [
+                          <tr
+                            key={major.key}
+                            className="border-b border-sky-500/20 bg-sky-500/15"
+                          >
+                            <td className="px-3 py-2.5 text-sm font-semibold text-sky-100">
+                              {mi + 1}
+                            </td>
+                            <td
+                              className="px-3 py-2.5 text-sm font-semibold text-sky-50"
+                              colSpan={4}
+                            >
+                              {major.name}
+                            </td>
+                          </tr>,
+                          levels.length === 0 ? (
+                            <tr key={major.key + "-empty"}>
+                              <td />
+                              <td
+                                className="px-3 py-3 text-sm text-slate-500"
+                                colSpan={4}
+                              >
+                                ยังไม่มีรายการ
+                              </td>
+                            </tr>
+                          ) : null,
+                          ...levels.flatMap((level, li) => {
+                            const levelRows = list.filter(
+                              (r) => r.level === level
+                            );
+                            const groupsPresent = ARCH_GROUP_ORDER.filter((g) =>
+                              levelRows.some((r) => r.group === g)
+                            );
+                            const extra = Array.from(
+                              new Set(
+                                levelRows
+                                  .map((r) => r.group)
+                                  .filter(
+                                    (g) => !ARCH_GROUP_ORDER.includes(g)
+                                  )
+                              )
+                            ).sort((a, b) => a.localeCompare(b, "th"));
+                            const groups = [...groupsPresent, ...extra];
+                            const lMat = sumOf(levelRows, "material");
+                            const lLab = sumOf(levelRows, "labor");
+
+                            return [
+                              <tr
+                                key={`sum-arch-lv-${level}`}
+                                className="border-b border-slate-800 bg-slate-800/60"
+                              >
+                                <td className="px-3 py-2 text-xs font-medium text-slate-300">
+                                  {mi + 1}.{li + 1}
+                                </td>
+                                <td
+                                  className="px-3 py-2 text-xs font-semibold text-white"
+                                  colSpan={4}
+                                >
+                                  ชั้น: {level}
+                                </td>
+                              </tr>,
+                              ...groups.map((group, gi) => {
+                                const glist = levelRows.filter(
+                                  (r) => r.group === group
+                                );
+                                const gMat = sumOf(glist, "material");
+                                const gLab = sumOf(glist, "labor");
+                                return (
+                                  <tr
+                                    key={`sum-arch-${level}-${group}`}
+                                    className="border-b border-slate-800/50 hover:bg-slate-800/30"
+                                  >
+                                    <td className="px-3 py-2 text-xs text-slate-500">
+                                      {mi + 1}.{li + 1}.{gi + 1}
+                                    </td>
+                                    <td className="px-3 py-2 pl-6 text-sm text-slate-200">
+                                      {group}
+                                    </td>
+                                    <td className={moneyCls}>{money(gMat)}</td>
+                                    <td className={moneyCls}>{money(gLab)}</td>
+                                    <td className={moneyCls}>
+                                      {money(gMat + gLab)}
+                                    </td>
+                                  </tr>
+                                );
+                              }),
+                              <tr
+                                key={`sum-arch-lv-${level}-t`}
+                                className="border-b border-emerald-500/20 bg-emerald-500/10"
+                              >
+                                <td
+                                  className="px-3 py-2 text-xs font-semibold text-emerald-100"
+                                  colSpan={2}
+                                >
+                                  TOTAL ชั้น {level}
+                                </td>
+                                <td className="px-3 py-2 text-right text-sm font-semibold tabular-nums text-emerald-100">
+                                  {money(lMat)}
+                                </td>
+                                <td className="px-3 py-2 text-right text-sm font-semibold tabular-nums text-emerald-100">
+                                  {money(lLab)}
+                                </td>
+                                <td className="px-3 py-2 text-right text-sm font-semibold tabular-nums text-emerald-50">
+                                  {money(lMat + lLab)}
+                                </td>
+                              </tr>,
+                            ];
+                          }),
+                          <tr
+                            key={major.key + "-total"}
+                            className="border-b border-emerald-500/30 bg-emerald-600/20"
+                          >
+                            <td
+                              className="px-3 py-2.5 text-sm font-bold text-emerald-50"
+                              colSpan={2}
+                            >
+                              TOTAL {major.name}
+                            </td>
+                            <td className="px-3 py-2.5 text-right text-sm font-bold tabular-nums text-emerald-50">
+                              {money(mMat)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right text-sm font-bold tabular-nums text-emerald-50">
+                              {money(mLab)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right text-sm font-bold tabular-nums text-white">
+                              {money(mMat + mLab)}
+                            </td>
+                          </tr>,
+                        ];
+                      }
+
+                      const groups = sortGroups(list, major.key);
                       return [
-                        <tr key={major.key} className="bg-blue-100 font-medium">
-                          <td className="py-2 px-2">{mi + 1}</td>
-                          <td className="py-2 px-2" colSpan={4}>
+                        <tr
+                          key={major.key}
+                          className="border-b border-sky-500/20 bg-sky-500/15"
+                        >
+                          <td className="px-3 py-2.5 text-sm font-semibold text-sky-100">
+                            {mi + 1}
+                          </td>
+                          <td
+                            className="px-3 py-2.5 text-sm font-semibold text-sky-50"
+                            colSpan={4}
+                          >
                             {major.name}
                           </td>
                         </tr>,
                         groups.length === 0 ? (
                           <tr key={major.key + "-empty"}>
                             <td />
-                            <td className="py-2 px-2 text-slate-400" colSpan={4}>
+                            <td
+                              className="px-3 py-3 text-sm text-slate-500"
+                              colSpan={4}
+                            >
                               ยังไม่มีรายการ
                             </td>
                           </tr>
@@ -982,20 +1878,19 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                           const gMat = sumOf(glist, "material");
                           const gLab = sumOf(glist, "labor");
                           return (
-                            <tr key={major.key + "-" + g}>
-                              <td className="py-2 px-2">
+                            <tr
+                              key={major.key + "-" + g}
+                              className="border-b border-slate-800/50 hover:bg-slate-800/30"
+                            >
+                              <td className="px-3 py-2 text-xs text-slate-500">
                                 {mi + 1}.{gi + 1}
                               </td>
-                              <td className="py-2 px-2">
+                              <td className="px-3 py-2 text-sm text-slate-200">
                                 {level} · {group}
                               </td>
-                              <td className="py-2 px-2 text-right">
-                                {money(gMat)}
-                              </td>
-                              <td className="py-2 px-2 text-right">
-                                {money(gLab)}
-                              </td>
-                              <td className="py-2 px-2 text-right">
+                              <td className={moneyCls}>{money(gMat)}</td>
+                              <td className={moneyCls}>{money(gLab)}</td>
+                              <td className={moneyCls}>
                                 {money(gMat + gLab)}
                               </td>
                             </tr>
@@ -1003,212 +1898,451 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                         }),
                         <tr
                           key={major.key + "-total"}
-                          className="bg-green-100 font-medium"
+                          className="border-b border-emerald-500/30 bg-emerald-600/20"
                         >
-                          <td className="py-2 px-2" colSpan={2}>
+                          <td
+                            className="px-3 py-2.5 text-sm font-bold text-emerald-50"
+                            colSpan={2}
+                          >
                             TOTAL {major.name}
                           </td>
-                          <td className="py-2 px-2 text-right">
+                          <td className="px-3 py-2.5 text-right text-sm font-bold tabular-nums text-emerald-50">
                             {money(mMat)}
                           </td>
-                          <td className="py-2 px-2 text-right">
+                          <td className="px-3 py-2.5 text-right text-sm font-bold tabular-nums text-emerald-50">
                             {money(mLab)}
                           </td>
-                          <td className="py-2 px-2 text-right">
+                          <td className="px-3 py-2.5 text-right text-sm font-bold tabular-nums text-white">
                             {money(mMat + mLab)}
                           </td>
                         </tr>,
                       ];
                     })}
-                    <tr className="font-medium border-t">
-                      <td className="py-2 px-2" colSpan={2}>
+                    <tr className="border-t border-slate-700">
+                      <td
+                        className="px-3 py-2.5 text-sm font-medium text-slate-300"
+                        colSpan={2}
+                      >
                         รวมมูลค่า ค่าวัสดุ และ ค่าแรง
                       </td>
-                      <td className="py-2 px-2 text-right">{money(mat)}</td>
-                      <td className="py-2 px-2 text-right">{money(lab)}</td>
-                      <td className="py-2 px-2 text-right">{money(base)}</td>
+                      <td className={moneyCls}>{money(mat)}</td>
+                      <td className={moneyCls}>{money(lab)}</td>
+                      <td className={moneyCls}>{money(base)}</td>
                     </tr>
-                    <tr>
-                      <td className="py-2 px-2" colSpan={2}>
+                    <tr className="border-b border-slate-800/60">
+                      <td className="px-3 py-2 text-sm text-slate-400" colSpan={2}>
                         ค่าดำเนินการ {ohPct}%
                       </td>
-                      <td className="py-2 px-2 text-right">{money(ohMat)}</td>
-                      <td className="py-2 px-2 text-right">{money(ohLab)}</td>
-                      <td className="py-2 px-2 text-right">
-                        {money(ohMat + ohLab)}
-                      </td>
+                      <td className={moneyCls}>{money(ohMat)}</td>
+                      <td className={moneyCls}>{money(ohLab)}</td>
+                      <td className={moneyCls}>{money(ohMat + ohLab)}</td>
                     </tr>
-                    <tr>
-                      <td className="py-2 px-2" colSpan={2}>
+                    <tr className="border-b border-slate-800/60">
+                      <td className="px-3 py-2 text-sm text-slate-400" colSpan={2}>
                         ภาษี {vatPct}%
                       </td>
-                      <td className="py-2 px-2 text-right">{money(vatMat)}</td>
-                      <td className="py-2 px-2 text-right">{money(vatLab)}</td>
-                      <td className="py-2 px-2 text-right">
-                        {money(vatMat + vatLab)}
-                      </td>
+                      <td className={moneyCls}>{money(vatMat)}</td>
+                      <td className={moneyCls}>{money(vatLab)}</td>
+                      <td className={moneyCls}>{money(vatMat + vatLab)}</td>
                     </tr>
-                    <tr>
-                      <td className="py-2 px-2" colSpan={2}>
+                    <tr className="border-b border-slate-800/60">
+                      <td className="px-3 py-2 text-sm text-slate-400" colSpan={2}>
                         ส่วนลด
                       </td>
                       <td />
                       <td />
-                      <td className="py-2 px-2 text-right">
-                        {money(discount)}
-                      </td>
+                      <td className={moneyCls}>{money(discount)}</td>
                     </tr>
-                    <tr className="font-semibold bg-amber-50">
-                      <td className="py-2 px-2" colSpan={2}>
+                    <tr className="bg-gradient-to-r from-amber-500/20 to-amber-500/5">
+                      <td
+                        className="px-3 py-3 text-sm font-bold text-amber-50"
+                        colSpan={2}
+                      >
                         รวมมูลค่าก่อสร้าง
                       </td>
-                      <td className="py-2 px-2 text-right">
+                      <td className="px-3 py-3 text-right text-sm font-bold tabular-nums text-amber-50">
                         {money(grandMat)}
                       </td>
-                      <td className="py-2 px-2 text-right">
+                      <td className="px-3 py-3 text-right text-sm font-bold tabular-nums text-amber-50">
                         {money(grandLab)}
                       </td>
-                      <td className="py-2 px-2 text-right">{money(grand)}</td>
+                      <td className="px-3 py-3 text-right text-base font-bold tabular-nums text-white">
+                        {money(grand)}
+                      </td>
                     </tr>
                   </tbody>
                 </table>
               ) : (
-                <table className="w-full text-sm min-w-[980px]">
+                <table className="w-full min-w-[980px] border-collapse text-sm">
                   <thead>
-                    <tr className="border-b bg-slate-100 text-left">
-                      <th className="py-2 px-2">ลำดับ</th>
-                      <th className="py-2 px-2">รายการ</th>
-                      <th className="py-2 px-2 text-right">จำนวน</th>
-                      <th className="py-2 px-2">หน่วย</th>
-                      <th className="py-2 px-2 text-right">วัสดุ/หน่วย</th>
-                      <th className="py-2 px-2 text-right">รวมวัสดุ</th>
-                      <th className="py-2 px-2 text-right">แรง/หน่วย</th>
-                      <th className="py-2 px-2 text-right">รวมแรง</th>
-                      <th className="py-2 px-2 text-right">รวม</th>
+                    <tr className="border-b border-slate-800 bg-slate-950/80 text-left">
+                      <th className={thCls}>ลำดับ</th>
+                      <th className={thCls}>รายการ</th>
+                      <th className={`${thCls} text-right`}>จำนวน</th>
+                      <th className={thCls}>หน่วย</th>
+                      <th className={`${thCls} text-right`}>วัสดุ/หน่วย</th>
+                      <th className={`${thCls} text-right`}>รวมวัสดุ</th>
+                      <th className={`${thCls} text-right`}>แรง/หน่วย</th>
+                      <th className={`${thCls} text-right`}>รวมแรง</th>
+                      <th className={`${thCls} text-right`}>รวม</th>
                     </tr>
                   </thead>
                   <tbody>
                     {MAJORS.flatMap((major) => {
                       const list = rows.filter((r) => r.major === major.key);
-                      const groups = sortGroups(list);
+
+                      const renderItemRows = (
+                        items: DisplayRow[],
+                        keyPrefix: string
+                      ) =>
+                        items.map((r, i) => {
+                          const materialAmount =
+                            Number(r.material_amount) || 0;
+                          const laborAmount = Number(r.labor_amount) || 0;
+                          const total = materialAmount + laborAmount;
+                          if ((Number(r.quantity) || 0) === 0 && total === 0)
+                            return null;
+                          return (
+                            <tr
+                              key={`${keyPrefix}-item-${i}`}
+                              className="border-b border-slate-800/40 hover:bg-slate-800/25"
+                            >
+                              <td className="px-3 py-2 text-xs text-slate-500">
+                                {i + 1}
+                              </td>
+                              <td className="px-3 py-2">
+                                <div className="text-sm text-slate-100">
+                                  {r.item_name}
+                                </div>
+                                {r.item_code && (
+                                  <div className="text-[11px] text-slate-500">
+                                    {r.item_code}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-right text-sm tabular-nums text-slate-200">
+                                {(Number(r.quantity) || 0).toLocaleString(
+                                  "th-TH",
+                                  { maximumFractionDigits: 3 }
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-sm text-slate-400">
+                                {r.unit}
+                              </td>
+                              <td className="px-3 py-2 text-right text-sm tabular-nums text-slate-400">
+                                {r.material_unit_price > 0
+                                  ? money(r.material_unit_price)
+                                  : "—"}
+                              </td>
+                              <td className="px-3 py-2 text-right text-sm tabular-nums text-slate-100">
+                                {materialAmount > 0
+                                  ? money(materialAmount)
+                                  : "—"}
+                              </td>
+                              <td className="px-3 py-2 text-right text-sm tabular-nums text-slate-400">
+                                {r.labor_unit_price > 0
+                                  ? money(r.labor_unit_price)
+                                  : "—"}
+                              </td>
+                              <td className="px-3 py-2 text-right text-sm tabular-nums text-slate-100">
+                                {laborAmount > 0 ? money(laborAmount) : "—"}
+                              </td>
+                              <td className="px-3 py-2 text-right text-sm font-medium tabular-nums text-white">
+                                {money(total)}
+                              </td>
+                            </tr>
+                          );
+                        });
+
+                      const totalRow = (
+                        key: string,
+                        label: string,
+                        items: DisplayRow[],
+                        variant: "sub" | "group" | "level" | "major"
+                      ) => {
+                        const gMat = sumOf(items, "material");
+                        const gLab = sumOf(items, "labor");
+                        const styles =
+                          variant === "major"
+                            ? "border-b border-emerald-500/30 bg-emerald-600/25 text-emerald-50"
+                            : variant === "level"
+                              ? "border-b border-emerald-500/20 bg-emerald-500/15 text-emerald-100"
+                              : variant === "group"
+                                ? "border-b border-slate-700 bg-slate-800/80 text-slate-100"
+                                : "border-b border-slate-800/80 bg-slate-900/90 text-slate-300";
+                        return (
+                          <tr key={key} className={styles}>
+                            <td
+                              className="px-3 py-2 text-xs font-semibold"
+                              colSpan={5}
+                            >
+                              {label}
+                            </td>
+                            <td className="px-3 py-2 text-right text-sm font-semibold tabular-nums">
+                              {money(gMat)}
+                            </td>
+                            <td />
+                            <td className="px-3 py-2 text-right text-sm font-semibold tabular-nums">
+                              {money(gLab)}
+                            </td>
+                            <td className="px-3 py-2 text-right text-sm font-bold tabular-nums text-white">
+                              {money(gMat + gLab)}
+                            </td>
+                          </tr>
+                        );
+                      };
+
+                      if (major.key !== "arch") {
+                        const groups = sortGroups(list, major.key);
+                        return [
+                          <tr
+                            key={major.key}
+                            className="border-b border-sky-500/20 bg-sky-500/15"
+                          >
+                            <td
+                              className="px-3 py-2.5 text-sm font-semibold text-sky-50"
+                              colSpan={9}
+                            >
+                              {major.name}
+                            </td>
+                          </tr>,
+                          groups.length === 0 ? (
+                            <tr key={major.key + "-empty"}>
+                              <td
+                                className="px-3 py-3 text-sm text-slate-500"
+                                colSpan={9}
+                              >
+                                ยังไม่มีรายการ
+                              </td>
+                            </tr>
+                          ) : null,
+                          ...groups.flatMap((g) => {
+                            const [level, group] = g.split("|||");
+                            const glist = list.filter(
+                              (r) => r.level === level && r.group === group
+                            );
+                            return [
+                              <tr
+                                key={major.key + "-" + g}
+                                className="border-b border-slate-700 bg-slate-800/50"
+                              >
+                                <td
+                                  className="px-3 py-2 text-xs font-semibold text-white"
+                                  colSpan={9}
+                                >
+                                  {level} · {group}
+                                </td>
+                              </tr>,
+                              ...renderItemRows(
+                                glist,
+                                `${major.key}-${g}`
+                              ),
+                              totalRow(
+                                major.key + g + "-total",
+                                `TOTAL ${group}`,
+                                glist,
+                                "group"
+                              ),
+                            ];
+                          }),
+                        ];
+                      }
+
+                      const levels = Array.from(
+                        new Set(list.map((r) => r.level))
+                      ).sort((a, b) => a.localeCompare(b, "th"));
+
                       return [
-                        <tr key={major.key} className="bg-blue-100 font-medium">
-                          <td className="py-2 px-2" colSpan={9}>
+                        <tr
+                          key={major.key}
+                          className="border-b border-sky-500/20 bg-sky-500/15"
+                        >
+                          <td
+                            className="px-3 py-2.5 text-sm font-semibold text-sky-50"
+                            colSpan={9}
+                          >
                             {major.name}
                           </td>
                         </tr>,
-                        groups.length === 0 ? (
+                        levels.length === 0 ? (
                           <tr key={major.key + "-empty"}>
                             <td
-                              className="py-2 px-2 text-slate-400"
+                              className="px-3 py-3 text-sm text-slate-500"
                               colSpan={9}
                             >
                               ยังไม่มีรายการ
                             </td>
                           </tr>
                         ) : null,
-                        ...groups.flatMap((g) => {
-                          const [level, group] = g.split("|||");
-                          const glist = list.filter(
-                            (r) => r.level === level && r.group === group
+                        ...levels.flatMap((level) => {
+                          const levelRows = list.filter(
+                            (r) => r.level === level
                           );
-                          const gMat = sumOf(glist, "material");
-                          const gLab = sumOf(glist, "labor");
+                          const groupsPresent = ARCH_GROUP_ORDER.filter((g) =>
+                            levelRows.some((r) => r.group === g)
+                          );
+                          const extraGroups = Array.from(
+                            new Set(
+                              levelRows
+                                .map((r) => r.group)
+                                .filter((g) => !ARCH_GROUP_ORDER.includes(g))
+                            )
+                          ).sort((a, b) => a.localeCompare(b, "th"));
+                          const groups = [...groupsPresent, ...extraGroups];
+
                           return [
                             <tr
-                              key={major.key + "-" + g}
-                              className="bg-amber-50 font-medium"
+                              key={`arch-lv-${level}`}
+                              className="border-b border-slate-700 bg-slate-800/70"
                             >
-                              <td className="py-2 px-2" colSpan={9}>
-                                {level} · {group}
+                              <td
+                                className="px-3 py-2 text-xs font-semibold text-white"
+                                colSpan={9}
+                              >
+                                ชั้น: {level}
                               </td>
                             </tr>,
-                            ...glist.map((r, i) => {
-                              const materialAmount =
-                                Number(r.material_amount) || 0;
-                              const laborAmount = Number(r.labor_amount) || 0;
-                              const total = materialAmount + laborAmount;
-                              if (
-                                (Number(r.quantity) || 0) === 0 &&
-                                total === 0
-                              )
-                                return null;
-                              return (
-                                <tr
-                                  key={`${major.key}-${g}-${i}`}
-                                  className="border-b border-slate-100"
-                                >
-                                  <td className="py-2 px-2">{i + 1}</td>
-                                  <td className="py-2 px-2">
-                                    <div>{r.item_name}</div>
-                                    {r.item_code && (
-                                      <div className="text-xs text-slate-400">
-                                        {r.item_code}
-                                      </div>
-                                    )}
-                                  </td>
-                                  <td className="py-2 px-2 text-right">
-                                    {(Number(r.quantity) || 0).toLocaleString(
-                                      "th-TH",
-                                      { maximumFractionDigits: 3 }
-                                    )}
-                                  </td>
-                                  <td className="py-2 px-2">{r.unit}</td>
-                                  <td className="py-2 px-2 text-right">
-                                    {r.material_unit_price > 0
-                                      ? money(r.material_unit_price)
-                                      : "-"}
-                                  </td>
-                                  <td className="py-2 px-2 text-right">
-                                    {materialAmount > 0
-                                      ? money(materialAmount)
-                                      : "-"}
-                                  </td>
-                                  <td className="py-2 px-2 text-right">
-                                    {r.labor_unit_price > 0
-                                      ? money(r.labor_unit_price)
-                                      : "-"}
-                                  </td>
-                                  <td className="py-2 px-2 text-right">
-                                    {laborAmount > 0
-                                      ? money(laborAmount)
-                                      : "-"}
-                                  </td>
-                                  <td className="py-2 px-2 text-right">
-                                    {money(total)}
-                                  </td>
-                                </tr>
+                            ...groups.flatMap((group) => {
+                              const gRows = levelRows.filter(
+                                (r) => r.group === group
                               );
+                              if (gRows.length === 0) return [];
+
+                              const useSubs =
+                                group === "ประตู & หน้าต่าง" ||
+                                group === "ผนัง" ||
+                                group === "พื้น" ||
+                                group === "ฝ้าเพดาน" ||
+                                group === "บันไดสถาปัตย์";
+                              const subOrder =
+                                group === "ผนัง"
+                                  ? WALL_SUBGROUP_ORDER
+                                  : group === "พื้น"
+                                    ? ["พื้น", "บัวพื้น", "อื่น ๆ"]
+                                    : group === "ฝ้าเพดาน"
+                                      ? ["ฝ้า", "บัวฝ้า", "โครงฝ้า", "อื่น ๆ"]
+                                      : group === "บันไดสถาปัตย์"
+                                        ? [
+                                            "ลูกนอน",
+                                            "ลูกตั้ง",
+                                            "ผิวชานพัก",
+                                            "จมูกบันได",
+                                            "ราวบันได",
+                                            "บัวข้างบันได",
+                                            "อื่น ๆ",
+                                          ]
+                                        : ARCH_SUBGROUP_ORDER;
+
+                              if (useSubs) {
+                                const subs = subOrder.filter((s) =>
+                                  gRows.some(
+                                    (r) => (r.subgroup || "อื่น ๆ") === s
+                                  )
+                                );
+                                const extraSubs = Array.from(
+                                  new Set(
+                                    gRows
+                                      .map((r) => r.subgroup || "อื่น ๆ")
+                                      .filter((s) => !subOrder.includes(s))
+                                  )
+                                );
+                                const allSubs = [...subs, ...extraSubs];
+                                return [
+                                  <tr
+                                    key={`arch-${level}-${group}`}
+                                    className="border-b border-slate-700/80 bg-slate-800/40"
+                                  >
+                                    <td
+                                      className="px-3 py-2 text-xs font-semibold text-sky-100"
+                                      colSpan={9}
+                                    >
+                                      {group}
+                                    </td>
+                                  </tr>,
+                                  ...allSubs.flatMap((sub) => {
+                                    const sRows = gRows.filter(
+                                      (r) =>
+                                        (r.subgroup || "อื่น ๆ") === sub
+                                    );
+                                    return [
+                                      <tr
+                                        key={`arch-${level}-${group}-${sub}-h`}
+                                        className="border-b border-slate-800/60 bg-slate-950/40"
+                                      >
+                                        <td
+                                          className="px-3 py-1.5 pl-6 text-[11px] font-medium text-slate-300"
+                                          colSpan={9}
+                                        >
+                                          — {sub}
+                                        </td>
+                                      </tr>,
+                                      ...renderItemRows(
+                                        sRows,
+                                        `arch-${level}-${group}-${sub}`
+                                      ),
+                                      totalRow(
+                                        `arch-${level}-${group}-${sub}-t`,
+                                        `TOTAL ${sub}`,
+                                        sRows,
+                                        "sub"
+                                      ),
+                                    ];
+                                  }),
+                                  totalRow(
+                                    `arch-${level}-${group}-t`,
+                                    `TOTAL ${group}`,
+                                    gRows,
+                                    "group"
+                                  ),
+                                ];
+                              }
+
+                              return [
+                                <tr
+                                  key={`arch-${level}-${group}`}
+                                  className="border-b border-slate-700/80 bg-slate-800/40"
+                                >
+                                  <td
+                                    className="px-3 py-2 text-xs font-semibold text-sky-100"
+                                    colSpan={9}
+                                  >
+                                    {group}
+                                  </td>
+                                </tr>,
+                                ...renderItemRows(
+                                  gRows,
+                                  `arch-${level}-${group}`
+                                ),
+                                totalRow(
+                                  `arch-${level}-${group}-t`,
+                                  `TOTAL ${group}`,
+                                  gRows,
+                                  "group"
+                                ),
+                              ];
                             }),
-                            <tr
-                              key={major.key + g + "-total"}
-                              className="bg-green-50 font-medium"
-                            >
-                              <td className="py-2 px-2" colSpan={5}>
-                                TOTAL {group}
-                              </td>
-                              <td className="py-2 px-2 text-right">
-                                {money(gMat)}
-                              </td>
-                              <td />
-                              <td className="py-2 px-2 text-right">
-                                {money(gLab)}
-                              </td>
-                              <td className="py-2 px-2 text-right">
-                                {money(gMat + gLab)}
-                              </td>
-                            </tr>,
+                            totalRow(
+                              `arch-${level}-total`,
+                              `TOTAL ชั้น ${level}`,
+                              levelRows,
+                              "level"
+                            ),
                           ];
                         }),
+                        totalRow(
+                          "arch-grand",
+                          `TOTAL ${major.name}`,
+                          list,
+                          "major"
+                        ),
                       ];
                     })}
                   </tbody>
                 </table>
               )}
-            </CardContent>
-          </Card>
-        </main>
-      </div>
+          </div>
+        </section>
+      </main>
     </div>
   );
 }

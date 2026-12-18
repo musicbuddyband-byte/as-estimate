@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import MasterSelect from "@/components/MasterSelect";
 
 type MasterItem = {
   id: string;
@@ -113,9 +114,9 @@ const FRAME_ROLES = [
   { value: "ase", label: "อะเส / ขอบ" },
   { value: "khue", label: "ขื่อ" },
   { value: "rafter", label: "จันทัน" },
-  { value: "ridge", label: "อกไก่ / สันหลังคา / เสาดั้ง" },
+  { value: "ridge", label: "อกไก่ / สัน" },
   { value: "purlin", label: "แป" },
-  { value: "web", label: "โครงย่อย" },
+  { value: "web", label: "โครงย่อย / เว็บ" },
   { value: "plate", label: "แผ่นเพลท / แผ่นยึด" },
   { value: "fastener", label: "น็อต / สลัก" },
   { value: "labor", label: "ค่าแรง" },
@@ -1594,20 +1595,23 @@ export default function MasterStandardsPage() {
                     <p className="text-sm font-medium">เพิ่มส่วนประกอบ</p>
                     <div className="space-y-2">
                       <Label>เลือกรายการวัสดุ/ค่าแรง</Label>
-                      <select
-                        className="h-9 w-full rounded-md border px-3 text-sm"
+                      <MasterSelect
+                        items={items.map((item) => ({
+                          id: item.id,
+                          name: `${item.short_name ? item.short_name + " — " : ""}${item.name}${
+                            item.item_type === "labor" ? " · ค่าแรง" : ""
+                          }`,
+                          code: item.code,
+                          unit: item.unit,
+                        }))}
                         value={compItemId}
-                        onChange={(e) => setCompItemId(e.target.value)}
-                      >
-                        <option value="">-- เลือก --</option>
-                        {items.map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.short_name ? `${item.short_name} — ` : ""}
-                            {item.name} ({item.code}) — {item.unit}
-                            {item.item_type === "labor" ? " · ค่าแรง" : ""}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(id) => setCompItemId(id)}
+                        placeholder="-- ค้นหา / เลือกวัสดุ --"
+                        menuMinWidth={320}
+                      />
+                      <p className="text-[11px] text-slate-500">
+                        พิมพ์ในช่องค้นหาเพื่อกรองรหัสหรือชื่อวัสดุ
+                      </p>
                     </div>
                     {selectedStandard.standard_type === "frame" && (
                       <div className="space-y-2">

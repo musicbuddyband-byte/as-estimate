@@ -136,12 +136,57 @@ export default function AppSidebar({ projectId, projectName }: Props) {
             </button>
 
             <button
-  type="button"
-  className={linkClass(`/projects/${projectId}/roof`)}
-  onClick={() => go(`/projects/${projectId}/roof`)}
->
-  · หลังคา
-</button>
+              type="button"
+              className={linkClass(`/projects/${projectId}/roof`)}
+              onClick={() => go(`/projects/${projectId}/roof`)}
+            >
+              · หลังคา
+            </button>
+
+            {/* ── สถาปัตยกรรม ── */}
+            <button
+              type="button"
+              className={linkClass(`/projects/${projectId}/arch`)}
+              onClick={() => go(`/projects/${projectId}/arch`)}
+            >
+              งานสถาปัตยกรรม
+            </button>
+
+            <button
+              type="button"
+              className={linkClass(`/projects/${projectId}/arch/openings`)}
+              onClick={() => go(`/projects/${projectId}/arch/openings`)}
+            >
+              · ประตู · หน้าต่าง
+            </button>
+
+            <button
+              type="button"
+              className={linkClass(`/projects/${projectId}/arch/walls`)}
+              onClick={() => go(`/projects/${projectId}/arch/walls`)}
+            >
+              · ผนัง
+            </button>
+
+            <button
+              type="button"
+              className={linkClass(
+                `/projects/${projectId}/arch/floor-ceiling`
+              )}
+              onClick={() =>
+                go(`/projects/${projectId}/arch/floor-ceiling`)
+              }
+            >
+              · พื้น & ฝ้า
+            </button>
+
+            <button
+              type="button"
+              className={linkClass(`/projects/${projectId}/arch/stairs`)}
+              onClick={() => go(`/projects/${projectId}/arch/stairs`)}
+            >
+              · บันได (สถาปัตย์)
+            </button>
 
             <button
               type="button"
