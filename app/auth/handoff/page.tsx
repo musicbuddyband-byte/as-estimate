@@ -5,11 +5,11 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 
 /**
- * วางไฟล์นี้ที่แอปคำนวณ:
- *   src/app/auth/handoff/page.tsx
+ * วางที่: src/app/auth/handoff/page.tsx
  *
- * รับ session จากเว็บขาย แล้วเข้าสู่ระบบด้วยบัญชีเดียวกัน
- * URL: /auth/handoff#access_token=...&refresh_token=...
+ * รองรับทั้ง
+ *   /auth/handoff#access_token=...&refresh_token=...
+ *   /auth/handoff?access_token=...&refresh_token=...
  */
 export default function AuthHandoffPage() {
   const router = useRouter();
@@ -18,13 +18,24 @@ export default function AuthHandoffPage() {
   useEffect(() => {
     const run = async () => {
       try {
+        // รอ 1 tick กัน hash ยังไม่พร้อมในบาง browser
+        await new Promise((r) => setTimeout(r, 50));
+
         const hash = window.location.hash.replace(/^#/, "");
-        const params = new URLSearchParams(hash);
-        const access_token = params.get("access_token");
-        const refresh_token = params.get("refresh_token");
+        const query = window.location.search.replace(/^\?/, "");
+
+        const fromHash = new URLSearchParams(hash);
+        const fromQuery = new URLSearchParams(query);
+
+        const access_token =
+          fromHash.get("access_token") || fromQuery.get("access_token");
+        const refresh_token =
+          fromHash.get("refresh_token") || fromQuery.get("refresh_token");
 
         if (!access_token || !refresh_token) {
-          setMessage("ไม่พบข้อมูลเข้าสู่ระบบ กรุณาเปิดแอปจากเว็บขายอีกครั้ง");
+          setMessage(
+            "ไม่พบข้อมูลเข้าสู่ระบบ กรุณากดปุ่ม «เปิดแอป» จากเว็บขายอีกครั้ง (ต้อง login อยู่)"
+          );
           return;
         }
 
@@ -39,6 +50,7 @@ export default function AuthHandoffPage() {
           return;
         }
 
+        // ล้าง token ออกจาก URL ทันที
         window.history.replaceState(null, "", "/auth/handoff");
 
         const {
