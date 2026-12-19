@@ -16,6 +16,7 @@ import {
   listOrganizations,
   listOrganizationsForUser,
 } from "../admin/actions";
+import { loadUserFeatures, canUse } from "@/lib/features";
 
 type Organization = { id: string; name: string; slug: string | null };
 
@@ -383,6 +384,23 @@ export default function OrgMasterPage() {
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
+
+  async function assertFeature(key: string, label: string) {
+    const supabase = createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) {
+      alert("กรุณาเข้าสู่ระบบใหม่");
+      return false;
+    }
+    const { features } = await loadUserFeatures(user.id);
+    if (!canUse(features, key)) {
+      alert(`แพ็กเกจนี้ยังไม่รวม「${label}」— กรุณาอัปเกรด`);
+      return false;
+    }
+    return true;
+  }
 
   const handleFile = async (file: File) => {
     if (!orgId) return alert("เลือกบริษัทก่อน");

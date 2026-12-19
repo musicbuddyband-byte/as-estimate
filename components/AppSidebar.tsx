@@ -503,8 +503,11 @@ export default function AppSidebar({ projectId, projectName }: Props) {
           className="w-full border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white"
           onClick={async () => {
             const supabase = createClient();
-            await supabase.auth.signOut();
-            router.push("/login");
+                        await supabase.auth.signOut();
+            const sales =
+              process.env.NEXT_PUBLIC_SALES_URL ||
+              "https://scc-web-one.vercel.app";
+            window.location.href = sales;
           }}
         >
           ออกจากระบบ
