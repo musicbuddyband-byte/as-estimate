@@ -582,46 +582,66 @@ useEffect(() => {
   init();
 }, [projectId]);
 
+  /** วัสดุ: material หรือไม่ระบุประเภท · ค่าแรง: labor เท่านั้น
+   *  (คลังบริษัทบางรายการ item_type ว่าง — ต้องไม่ตัดทิ้ง)
+   */
+  const filterItems = (type: "material" | "labor") =>
+    items.filter((i) => {
+      const t = (i.item_type || "").trim().toLowerCase();
+      if (type === "labor") return t === "labor";
+      // material: รวมที่ไม่ใช่ labor (ว่าง / material / อื่นที่ไม่ใช่ค่าแรง)
+      return t !== "labor";
+    });
+
+  /** แปลง Master → รูปแบบ local MasterSelect ({ id, label }) */
   const toOpts = (list: MasterItem[]) =>
     list.map((i) => ({
       id: i.id,
       label: `${i.short_name ? i.short_name + " — " : ""}${i.name} (${i.code})`,
     }));
 
-  const allMat = items.filter((i) => i.item_type === "material");
-  const allLab = items.filter((i) => i.item_type === "labor");
-  const withFb = (list: { id: string; label: string }[], all: MasterItem[]) =>
-    list.length > 0 ? list : toOpts(all);
+  /**
+   * รายการแนะนำตามหมวดอยู่บน · ตามด้วยรายการอื่นทั้งหมด (รวมคลังบริษัท)
+   * ไม่ใช้ withFallback แบบ "ว่างถึงค่อยโชว์ทั้งหมด" เพราะถ้ามีวัสดุระบบอยู่แล้ว
+   * รายการคลังจะไม่ถูกเติม
+   */
+  const mergePreferred = (preferred: MasterItem[], all: MasterItem[]) => {
+    const seen = new Set(preferred.map((x) => x.id));
+    return [...preferred, ...all.filter((x) => !seen.has(x.id))];
+  };
+
+  const allMat = filterItems("material");
+  const allLab = filterItems("labor");
 
   const optsConcreteMat = toOpts(
-    filterMaster(items, "material", ["คอนกรีต"])
+    mergePreferred(filterMaster(items, "material", ["คอนกรีต"]), allMat)
   );
   const optsConcreteLab = toOpts(
-    filterMaster(items, "labor", ["คอนกรีต"])
+    mergePreferred(filterMaster(items, "labor", ["คอนกรีต"]), allLab)
   );
   const optsFormMat = toOpts(
-    filterMaster(items, "material", ["ไม้แบบ"])
+    mergePreferred(filterMaster(items, "material", ["ไม้แบบ"]), allMat)
   );
   const optsFormLab = toOpts(
-    filterMaster(items, "labor", ["ไม้แบบ"])
+    mergePreferred(filterMaster(items, "labor", ["ไม้แบบ"]), allLab)
   );
   const optsNailMat = toOpts(
-    filterMaster(items, "material", ["ลวด,ตะปู"])
+    mergePreferred(filterMaster(items, "material", ["ลวด,ตะปู"]), allMat)
   );
   const optsWireMat = toOpts(
-    filterMaster(items, "material", ["ลวด,ตะปู"])
+    mergePreferred(filterMaster(items, "material", ["ลวด,ตะปู"]), allMat)
   );
   const optsRebarMat = toOpts(
-    filterMaster(items, "material", ["เหล็กเส้น"])
+    mergePreferred(filterMaster(items, "material", ["เหล็กเส้น"]), allMat)
   );
   const optsRebarLab = toOpts(
-    filterMaster(items, "labor", ["เหล็กเส้น"])
+    mergePreferred(filterMaster(items, "labor", ["เหล็กเส้น"]), allLab)
   );
-    const optsKeraMat = toOpts(
-    filterMaster(items, "material", ["ไม้แบบ"])
+  const optsKeraMat = toOpts(
+    mergePreferred(filterMaster(items, "material", ["ไม้แบบ"]), allMat)
   );
   const optsPropMat = toOpts(
-    filterMaster(items, "material", ["ไม้แบบ"])
+    mergePreferred(filterMaster(items, "material", ["ไม้แบบ"]), allMat)
   );
   const barFromKg = (row: { item_id: string | null }, qtyKg: number) => {
     const item = items.find((i) => i.id === row.item_id);

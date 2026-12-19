@@ -102,6 +102,9 @@ export default function MasterItemsPage() {
   const [filterCategory, setFilterCategory] = useState("ทั้งหมด");
   const [filterSubCategory, setFilterSubCategory] = useState("ทั้งหมด");
   const [filterType, setFilterType] = useState("ทั้งหมด");
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [search, setSearch] = useState("");
 
   useEffect(() => {
@@ -141,6 +144,7 @@ export default function MasterItemsPage() {
   const { data, error } = await supabase
     .from("master_items")
     .select("*")
+    .eq("scope", "platform")
     .order("category")
     .order("name");
 
@@ -181,6 +185,7 @@ export default function MasterItemsPage() {
         : null,
     }))
   );
+  setSelectedIds([]);
 };
 
   const generateCode = async () => {
@@ -401,6 +406,51 @@ export default function MasterItemsPage() {
           "\n\nอาจถูกใช้งานอยู่ในมาตรฐานการคำนวณ"
       );
     } else {
+      await loadItems();
+    }
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    const ids = filtered.map((i) => i.id);
+    const allOn = ids.length > 0 && ids.every((id) => selectedIds.includes(id));
+    if (allOn) {
+      setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...ids])));
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (!selectedIds.length) return;
+    if (
+      !confirm(
+        `ต้องการลบ ${selectedIds.length} รายการที่เลือกจากคลังกลางจริงหรือไม่?\n\nถ้ารายการถูกใช้ในมาตรฐานการคำนวณ อาจลบไม่ได้`
+      )
+    ) {
+      return;
+    }
+    setBulkBusy(true);
+    const supabase = createClient();
+    const { error } = await supabase
+      .from("master_items")
+      .delete()
+      .eq("scope", "platform")
+      .in("id", selectedIds);
+    setBulkBusy(false);
+    if (error) {
+      alert(
+        "ลบบางรายการไม่สำเร็จ: " +
+          error.message +
+          "\n\nอาจถูกใช้งานอยู่ในมาตรฐานการคำนวณ"
+      );
+    } else {
+      setSelectedIds([]);
       await loadItems();
     }
   };
@@ -861,13 +911,44 @@ export default function MasterItemsPage() {
 
         <p className="text-sm text-slate-500">พบ {filtered.length} รายการ</p>
 
+        {selectedIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5">
+            <span className="text-sm text-red-800">
+              เลือกแล้ว <strong>{selectedIds.length}</strong> รายการ
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-red-300 text-red-700 hover:bg-red-100"
+              disabled={bulkBusy}
+              onClick={handleBulkDelete}
+            >
+              {bulkBusy ? "กำลังลบ..." : "ลบที่เลือก"}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setSelectedIds([])}
+            >
+              ยกเลิกการเลือก
+            </Button>
+          </div>
+        )}
+
         {/* มือถือ */}
         <div className="space-y-3 md:hidden">
           {filtered.map((item) => (
             <Card key={item.id} className={!item.is_active ? "opacity-50" : ""}>
               <CardContent className="pt-4 space-y-2">
                 <div className="flex justify-between items-start">
-                  <div>
+                  <div className="flex gap-2 items-start">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={selectedIds.includes(item.id)}
+                      onChange={() => toggleSelect(item.id)}
+                    />
+                    <div>
                    <p className="font-medium">{item.name}</p>
 <p className="text-xs text-slate-400">{item.code}</p>
 {item.source_standard_id && (
@@ -876,6 +957,7 @@ export default function MasterItemsPage() {
     {item.source_standard_name ? `: ${item.source_standard_name}` : ""}
   </p>
 )}
+                    </div>
                   </div>
                   <span
                     className={`text-xs px-2 py-0.5 rounded-full ${
@@ -944,6 +1026,17 @@ export default function MasterItemsPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b bg-slate-50">
+                    <th className="px-3 py-3 w-10">
+                      <input
+                        type="checkbox"
+                        checked={
+                          filtered.length > 0 &&
+                          filtered.every((i) => selectedIds.includes(i.id))
+                        }
+                        onChange={toggleSelectAllFiltered}
+                        title="เลือกทั้งหมดที่กรองอยู่"
+                      />
+                    </th>
                     <th className="text-left px-4 py-3 font-medium text-slate-600">
                       รหัส
                     </th>
@@ -976,8 +1069,15 @@ export default function MasterItemsPage() {
                       key={item.id}
                       className={`border-b hover:bg-slate-50 ${
                         !item.is_active ? "opacity-50" : ""
-                      }`}
+                      } ${selectedIds.includes(item.id) ? "bg-sky-50" : ""}`}
                     >
+                      <td className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(item.id)}
+                          onChange={() => toggleSelect(item.id)}
+                        />
+                      </td>
                       <td className="px-4 py-3 font-mono text-xs">
                         {item.code}
                       </td>

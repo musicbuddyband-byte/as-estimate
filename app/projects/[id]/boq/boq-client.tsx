@@ -1789,12 +1789,588 @@ export default function BoqClient({ projectId }: { projectId: string }) {
   }
 
   const thCls =
-    "px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400";
-  const tdCls = "px-3 py-2.5 text-sm text-slate-200";
-  const moneyCls = "px-3 py-2.5 text-right text-sm tabular-nums text-slate-100";
+    "px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400 print:px-1.5 print:py-1 print:text-[9px] print:text-black";
+  const tdCls = "px-3 py-2.5 text-sm text-slate-200 print:px-1.5 print:py-0.5 print:text-[9px] print:text-black";
+  const moneyCls =
+    "px-3 py-2.5 text-right text-sm tabular-nums text-slate-100 print:px-1.5 print:py-0.5 print:text-[9px] print:text-black";
+
+  /** ---------- Export Excel แบบฟอร์ม BOQ มาตรฐาน (หลายชีต) ---------- */
+  const escapeXml = (s: string) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  const xmlCell = (v: string | number, type: "String" | "Number" = "String") => {
+    if (type === "Number" && (typeof v === "number" || (v !== "" && Number.isFinite(Number(v))))) {
+      const n = typeof v === "number" ? v : Number(v);
+      return `<Cell><Data ss:Type="Number">${n}</Data></Cell>`;
+    }
+    return `<Cell><Data ss:Type="String">${escapeXml(String(v ?? ""))}</Data></Cell>`;
+  };
+
+  const xmlRow = (cells: string) => `<Row>${cells}</Row>`;
+
+  /** หัวเอกสารมาตรฐานเหมือนฟอร์มตัวอย่าง */
+  const excelDocHeaderRows = (sheetTitle: string) => {
+    const today = estimateDate || new Date().toLocaleDateString("th-TH");
+    return [
+      xmlRow(
+        `<Cell ss:StyleID="Title" ss:MergeAcross="8"><Data ss:Type="String">${escapeXml(
+          "สรุปรายการปริมาณงานและราคา"
+        )}</Data></Cell>`
+      ),
+      xmlRow(
+        `<Cell ss:StyleID="Section" ss:MergeAcross="8"><Data ss:Type="String">${escapeXml(
+          sheetTitle
+        )}</Data></Cell>`
+      ),
+      xmlRow(
+        xmlCell("โครงการ") +
+          `<Cell ss:MergeAcross="4"><Data ss:Type="String">${escapeXml(
+            projectName || "—"
+          )}</Data></Cell>` +
+          xmlCell("วันที่") +
+          xmlCell(today) +
+          xmlCell("")
+      ),
+      xmlRow(
+        xmlCell("เจ้าของ / ลูกค้า") +
+          `<Cell ss:MergeAcross="4"><Data ss:Type="String">${escapeXml(
+            clientName || "—"
+          )}</Data></Cell>` +
+          xmlCell("ผู้เสนอราคา") +
+          xmlCell(preparedBy || "—") +
+          xmlCell("")
+      ),
+      xmlRow(
+        xmlCell("ที่ตั้ง") +
+          `<Cell ss:MergeAcross="7"><Data ss:Type="String">${escapeXml(
+            siteAddress || "—"
+          )}</Data></Cell>`
+      ),
+      xmlRow(
+        xmlCell("โหมดปริมาณ") +
+          xmlCell(waste ? "เผื่อเสียหาย" : "ไม่เผื่อ") +
+          xmlCell("ค่าดำเนินการ %") +
+          xmlCell(ohPct, "Number") +
+          xmlCell("ภาษี %") +
+          xmlCell(vatPct, "Number") +
+          xmlCell("ส่วนลด (บาท)") +
+          xmlCell(discount, "Number") +
+          xmlCell("")
+      ),
+      xmlRow(""), // blank
+    ].join("\n");
+  };
+
+  /** หัวตารางคอลัมน์มาตรฐาน */
+  const excelColHeader = () =>
+    [
+      xmlRow(
+        [
+          "ลำดับที่",
+          "รายการ",
+          "จำนวน",
+          "หน่วย",
+          "ค่าวัสดุ ราคา/หน่วย",
+          "ค่าวัสดุ จำนวนเงิน",
+          "ค่าแรง ราคา/หน่วย",
+          "ค่าแรง จำนวนเงิน",
+          "รวมค่าวัสดุและแรงงาน",
+          "หมายเหตุ",
+        ]
+          .map((h) => `<Cell ss:StyleID="Header"><Data ss:Type="String">${escapeXml(h)}</Data></Cell>`)
+          .join("")
+      ),
+    ].join("\n");
+
+  /** แถวรายการปกติ */
+  const excelItemRow = (
+    no: string,
+    name: string,
+    qty: number,
+    unit: string,
+    matPrice: number,
+    matAmt: number,
+    labPrice: number,
+    labAmt: number,
+    note = ""
+  ) => {
+    const total = matAmt + labAmt;
+    return xmlRow(
+      xmlCell(no) +
+        xmlCell(name) +
+        (qty ? xmlCell(qty, "Number") : xmlCell("")) +
+        xmlCell(unit || "") +
+        (matPrice ? xmlCell(matPrice, "Number") : xmlCell("")) +
+        (matAmt ? xmlCell(matAmt, "Number") : xmlCell("")) +
+        (labPrice ? xmlCell(labPrice, "Number") : xmlCell("")) +
+        (labAmt ? xmlCell(labAmt, "Number") : xmlCell("")) +
+        (total ? xmlCell(total, "Number") : xmlCell("")) +
+        xmlCell(note)
+    );
+  };
+
+  /** แถวหัวหมวด / กลุ่ม */
+  const excelSectionRow = (label: string, style = "Section") =>
+    xmlRow(
+      `<Cell ss:StyleID="${style}" ss:MergeAcross="9"><Data ss:Type="String">${escapeXml(
+        label
+      )}</Data></Cell>`
+    );
+
+  /** แถวรวมย่อย / รวมหมวด */
+  const excelTotalRow = (
+    label: string,
+    matAmt: number,
+    labAmt: number,
+    style = "Total"
+  ) =>
+    xmlRow(
+      xmlCell("") +
+        `<Cell ss:StyleID="${style}"><Data ss:Type="String">${escapeXml(
+          label
+        )}</Data></Cell>` +
+        xmlCell("") +
+        xmlCell("") +
+        xmlCell("") +
+        `<Cell ss:StyleID="${style}"><Data ss:Type="Number">${matAmt}</Data></Cell>` +
+        xmlCell("") +
+        `<Cell ss:StyleID="${style}"><Data ss:Type="Number">${labAmt}</Data></Cell>` +
+        `<Cell ss:StyleID="${style}"><Data ss:Type="Number">${
+          matAmt + labAmt
+        }</Data></Cell>` +
+        xmlCell("")
+    );
+
+  /** สร้างชีตรายละเอียด 1 หมวด ตามฟอร์มตัวอย่าง */
+  const buildMajorSheetXml = (
+    majorKey: string,
+    majorName: string,
+    majorIndex: number
+  ) => {
+    const list = rows.filter((r) => r.major === majorKey);
+    const parts: string[] = [];
+    parts.push(excelDocHeaderRows(majorName));
+    parts.push(excelColHeader());
+    parts.push(excelSectionRow(`${majorIndex}. ${majorName}`, "Section"));
+
+    // จัดกลุ่มตาม level → group → subgroup
+    const levels = Array.from(new Set(list.map((r) => r.level))).sort((a, b) =>
+      a.localeCompare(b, "th")
+    );
+
+    let sectionNo = 0;
+    let majorMat = 0;
+    let majorLab = 0;
+
+    for (const level of levels) {
+      const levelRows = list.filter((r) => r.level === level);
+      const groups = Array.from(new Set(levelRows.map((r) => r.group)));
+      // เรียงกลุ่มตาม GROUP_ORDER ถ้ามี
+      groups.sort((a, b) => {
+        const ia = GROUP_ORDER.indexOf(a);
+        const ib = GROUP_ORDER.indexOf(b);
+        if (ia !== -1 || ib !== -1)
+          return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+        return a.localeCompare(b, "th");
+      });
+
+      for (const group of groups) {
+        sectionNo += 1;
+        const gRows = levelRows.filter((r) => r.group === group);
+        const sectionLabel =
+          level && level !== "-"
+            ? `${majorIndex}.${sectionNo}  ${level} · ${group}`
+            : `${majorIndex}.${sectionNo}  ${group}`;
+        parts.push(excelSectionRow(sectionLabel, "SubSection"));
+
+        const subs = Array.from(
+          new Set(gRows.map((r) => r.subgroup || ""))
+        ).filter(Boolean);
+        let itemIdx = 0;
+        let gMat = 0;
+        let gLab = 0;
+
+        const pushItems = (items: typeof gRows, prefix: string) => {
+          for (const r of items) {
+            const matAmt = Number(r.material_amount) || 0;
+            const labAmt = Number(r.labor_amount) || 0;
+            const qty = Number(r.quantity) || 0;
+            if (qty === 0 && matAmt === 0 && labAmt === 0) continue;
+            itemIdx += 1;
+            gMat += matAmt;
+            gLab += labAmt;
+            majorMat += matAmt;
+            majorLab += labAmt;
+            const name =
+              r.item_code && r.item_code.trim()
+                ? `${r.item_name} (${r.item_code})`
+                : r.item_name;
+            parts.push(
+              excelItemRow(
+                prefix || String(itemIdx),
+                name,
+                qty,
+                r.unit || "",
+                Number(r.material_unit_price) || 0,
+                matAmt,
+                Number(r.labor_unit_price) || 0,
+                labAmt,
+                ""
+              )
+            );
+          }
+        };
+
+        if (subs.length > 0) {
+          for (const sub of subs) {
+            parts.push(excelSectionRow(`  — ${sub}`, "SubSection"));
+            pushItems(
+              gRows.filter((r) => (r.subgroup || "") === sub),
+              "-"
+            );
+          }
+          // รายการไม่มี subgroup
+          const plain = gRows.filter((r) => !r.subgroup);
+          if (plain.length) pushItems(plain, "-");
+        } else {
+          pushItems(gRows, "-");
+        }
+
+        parts.push(
+          excelTotalRow(`รวมงานข้อ ${majorIndex}.${sectionNo}`, gMat, gLab, "Total")
+        );
+        parts.push(xmlRow("")); // ว่างคั่นหมวด
+      }
+    }
+
+    parts.push(
+      excelTotalRow(`รวมค่างาน${majorName} ทั้งหมด`, majorMat, majorLab, "Grand")
+    );
+    parts.push(xmlRow(xmlCell("บาท") + xmlCell("")));
+
+    return parts.join("\n");
+  };
+
+  /** ชีตสรุปรวม — แบบฟอร์มตัวอย่าง */
+  const buildSummarySheetXml = () => {
+    const parts: string[] = [];
+    parts.push(excelDocHeaderRows("สรุปรวมทุกหมวด"));
+    parts.push(
+      xmlRow(
+        [
+          "ลำดับที่",
+          "รายการ",
+          "จำนวน",
+          "หน่วย",
+          "ค่าวัสดุ ราคา/หน่วย",
+          "ค่าวัสดุ จำนวนเงิน",
+          "ค่าแรง ราคา/หน่วย",
+          "ค่าแรง จำนวนเงิน",
+          "รวมค่าวัสดุและแรงงาน",
+          "หมายเหตุ",
+        ]
+          .map(
+            (h) =>
+              `<Cell ss:StyleID="Header"><Data ss:Type="String">${escapeXml(
+                h
+              )}</Data></Cell>`
+          )
+          .join("")
+      )
+    );
+    parts.push(excelSectionRow("หมวดงานต่างๆ", "Section"));
+
+    let i = 0;
+    for (const major of MAJORS) {
+      i += 1;
+      const list = rows.filter((r) => r.major === major.key);
+      const mMat = sumOf(list, "material");
+      const mLab = sumOf(list, "labor");
+      parts.push(
+        excelItemRow(
+          String(i),
+          `หมวด${major.name}`,
+          0,
+          "",
+          0,
+          mMat,
+          0,
+          mLab,
+          ""
+        )
+      );
+    }
+
+    parts.push(xmlRow(""));
+    parts.push(
+      excelTotalRow("รวมงานก่อสร้าง", mat, lab, "Total")
+    );
+    parts.push(
+      excelTotalRow(
+        `ค่าดำเนินการและผลกำไร ${ohPct}%`,
+        ohMat,
+        ohLab,
+        "Total"
+      )
+    );
+    if (vatPct > 0) {
+      parts.push(
+        excelTotalRow(`ภาษี ${vatPct}%`, vatMat, vatLab, "Total")
+      );
+    }
+    if (discount > 0) {
+      parts.push(
+        xmlRow(
+          xmlCell("") +
+            `<Cell ss:StyleID="Total"><Data ss:Type="String">ส่วนลด</Data></Cell>` +
+            xmlCell("") +
+            xmlCell("") +
+            xmlCell("") +
+            xmlCell("") +
+            xmlCell("") +
+            xmlCell("") +
+            `<Cell ss:StyleID="Total"><Data ss:Type="Number">${-discount}</Data></Cell>` +
+            xmlCell("")
+        )
+      );
+    }
+    parts.push(
+      excelTotalRow("รวมราคาก่อสร้างทั้งสิ้น", grandMat, grandLab - discount, "Grand")
+    );
+    // grand already has discount subtracted in grand variable; show final
+    parts.push(
+      xmlRow(
+        xmlCell("") +
+          `<Cell ss:StyleID="Grand"><Data ss:Type="String">ยอดสุทธิ (หลังส่วนลด)</Data></Cell>` +
+          xmlCell("") +
+          xmlCell("") +
+          xmlCell("") +
+          xmlCell("") +
+          xmlCell("") +
+          xmlCell("") +
+          `<Cell ss:StyleID="Grand"><Data ss:Type="Number">${grand}</Data></Cell>` +
+          xmlCell("บาท")
+      )
+    );
+
+    parts.push(xmlRow(""));
+    parts.push(
+      xmlRow(
+        `<Cell ss:MergeAcross="9"><Data ss:Type="String">***หมายเหตุ***</Data></Cell>`
+      )
+    );
+    parts.push(
+      xmlRow(
+        `<Cell ss:MergeAcross="9"><Data ss:Type="String">1. ราคาตาม Master ตอนคำนวณ BOQ — ควรตรวจสอบราคากับพาณิชย์ท้องถิ่นอีกครั้ง</Data></Cell>`
+      )
+    );
+    parts.push(
+      xmlRow(
+        `<Cell ss:MergeAcross="9"><Data ss:Type="String">2. โหมดปริมาณ: ${
+          waste ? "รวมค่าเผื่อเสียหาย" : "ไม่รวมค่าเผื่อเสียหาย"
+        }</Data></Cell>`
+      )
+    );
+
+    return parts.join("\n");
+  };
+
+  const handleExportExcel = () => {
+    if (rows.length === 0) {
+      alert("ยังไม่มีรายการ BOQ");
+      return;
+    }
+
+    const sheets: { name: string; body: string }[] = [
+      { name: "สรุปรวม", body: buildSummarySheetXml() },
+    ];
+
+    const majorSheets: { key: string; name: string }[] = [
+      { key: "structure", name: "งานโครงสร้าง" },
+      { key: "roof", name: "งานหลังคา" },
+      { key: "arch", name: "งานสถาปัตยกรรม" },
+      { key: "electrical", name: "งานระบบไฟฟ้า" },
+      { key: "sanitary", name: "งานระบบประปา" },
+    ];
+
+    majorSheets.forEach((m, idx) => {
+      const has = rows.some((r) => r.major === m.key);
+      if (!has) return;
+      sheets.push({
+        name: m.name,
+        body: buildMajorSheetXml(m.key, m.name, idx + 1),
+      });
+    });
+
+    const worksheets = sheets
+      .map(
+        (s) => ` <Worksheet ss:Name="${escapeXml(s.name)}">
+  <Table>
+   ${s.body}
+  </Table>
+  <WorksheetOptions><PageSetup><Layout x:Orientation="Landscape"/></PageSetup></WorksheetOptions>
+ </Worksheet>`
+      )
+      .join("\n");
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:html="http://www.w3.org/TR/REC-html40">
+ <Styles>
+  <Style ss:ID="Header">
+   <Font ss:Bold="1" ss:Size="10"/>
+   <Interior ss:Color="#D6E3F0" ss:Pattern="Solid"/>
+   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+   <Borders>
+    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/>
+    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/>
+    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/>
+    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/>
+   </Borders>
+  </Style>
+  <Style ss:ID="Title">
+   <Font ss:Bold="1" ss:Size="14"/>
+   <Alignment ss:Horizontal="Center"/>
+  </Style>
+  <Style ss:ID="Section">
+   <Font ss:Bold="1" ss:Size="11"/>
+   <Interior ss:Color="#BDD7EE" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="SubSection">
+   <Font ss:Bold="1" ss:Size="10"/>
+   <Interior ss:Color="#DEEBF7" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="Total">
+   <Font ss:Bold="1"/>
+   <Interior ss:Color="#E2EFDA" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="Grand">
+   <Font ss:Bold="1" ss:Size="11"/>
+   <Interior ss:Color="#FFF2CC" ss:Pattern="Solid"/>
+  </Style>
+ </Styles>
+${worksheets}
+</Workbook>`;
+
+    const blob = new Blob([xml], {
+      type: "application/vnd.ms-excel;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeName = (projectName || "BOQ").replace(/[\/:*?"<>|]/g, "_");
+    a.href = url;
+    a.download = `BOQ_${safeName}_${waste ? "waste" : "raw"}.xls`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePrint = () => {
+    window.print();
+  };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 print:bg-white print:text-slate-900">
+    <div className="min-h-screen bg-slate-950 text-slate-100 print:bg-white print:text-black print:[color:#000]">
+      {/* สไตล์พิมพ์ A4 — ซ่อน UI, ตารางกระชับ, ตัดหน้าตามแถว */}
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm 8mm 12mm 8mm;
+  }
+  html, body {
+    background: #fff !important;
+    color: #111 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  /* ตัวอักษรดำทั้งหน้า — ทับ text-white / text-sky-* */
+  *, *::before, *::after {
+    color: #111 !important;
+    -webkit-text-fill-color: #111 !important;
+    text-shadow: none !important;
+    box-shadow: none !important;
+  }
+  body { background: #fff !important; }
+  /* พื้นหลังโปร่งใสเป็นค่าเริ่ม — ไฮไลท์ใส่เฉพาะแถวสำคัญ */
+  body * { background-color: transparent !important; }
+
+  table {
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: collapse !important;
+    font-size: 9px !important;
+    color: #111 !important;
+  }
+  thead { display: table-header-group; }
+  tfoot { display: table-footer-group; }
+  tr { page-break-inside: avoid; }
+
+  th, td {
+    border: 0.5pt solid #94a3b8 !important;
+    color: #111 !important;
+    -webkit-text-fill-color: #111 !important;
+    background-color: #fff !important;
+    padding: 3px 5px !important;
+  }
+  /* หัวตาราง */
+  thead th {
+    background-color: #f1f5f9 !important;
+    font-weight: 700 !important;
+    border-bottom: 1pt solid #475569 !important;
+  }
+
+  /* หมวดใหญ่ */
+  tr.boq-print-major td {
+    background-color: #dbeafe !important;
+    font-weight: 700 !important;
+    border-top: 1pt solid #1e40af !important;
+    border-bottom: 1pt solid #1e40af !important;
+  }
+  /* ชั้น / กลุ่ม */
+  tr.boq-print-group td {
+    background-color: #e2e8f0 !important;
+    font-weight: 700 !important;
+  }
+  /* กลุ่มย่อย */
+  tr.boq-print-sub td {
+    background-color: #f8fafc !important;
+    font-weight: 600 !important;
+  }
+  /* TOTAL กลุ่ม / ชั้น */
+  tr.boq-print-total td {
+    background-color: #ecfdf5 !important;
+    font-weight: 700 !important;
+    border-top: 0.8pt solid #059669 !important;
+  }
+  /* TOTAL หมวด / รวมทั้งสิ้น */
+  tr.boq-print-grand td {
+    background-color: #fef3c7 !important;
+    font-weight: 700 !important;
+    border-top: 1pt solid #b45309 !important;
+    border-bottom: 1pt solid #b45309 !important;
+  }
+
+  /* แถวข้อมูลปกติ */
+  tr.boq-print-item td {
+    background-color: #fff !important;
+    font-weight: 400 !important;
+  }
+}
+`,
+        }}
+      />
       <header className="sticky top-0 z-20 border-b border-slate-800/60 bg-slate-950/85 backdrop-blur-md print:hidden">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3.5 pl-16 lg:pl-4">
           <div>
@@ -1803,13 +2379,24 @@ export default function BoqClient({ projectId }: { projectId: string }) {
             </h1>
             <p className="text-xs text-slate-500">{projectName || "โปรเจกต์"}</p>
           </div>
-          <Button
-            size="sm"
-            className="bg-sky-600 text-white hover:bg-sky-500"
-            onClick={() => window.print()}
-          >
-            ปริ้น / PDF
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-emerald-600/50 bg-emerald-950/40 text-emerald-100 hover:bg-emerald-900/60"
+              onClick={handleExportExcel}
+              disabled={rows.length === 0}
+            >
+              Export Excel
+            </Button>
+            <Button
+              size="sm"
+              className="bg-sky-600 text-white hover:bg-sky-500"
+              onClick={handlePrint}
+            >
+              ปริ้น / PDF
+            </Button>
+          </div>
         </div>
       </header>
 
@@ -1919,14 +2506,65 @@ export default function BoqClient({ projectId }: { projectId: string }) {
             </p>
           </div>
           <div className="space-y-3 p-5">
-            <div className="mb-4 hidden space-y-1 text-center print:block">
-              <h1 className="text-lg font-semibold">รายการประมาณราคา BOQ</h1>
-              <p>โครงการ: {projectName || "-"}</p>
-              <p>ลูกค้า: {clientName || "-"}</p>
-              <p>สถานที่: {siteAddress || "-"}</p>
-              <p>
-                ผู้เสนอราคา: {preparedBy || "-"} · วันที่: {estimateDate || "-"}
-              </p>
+            {/* ===== Print-only: หัวเอกสารมาตรฐาน A4 ===== */}
+            <div className="mb-3 hidden print:block">
+              <div className="border-b-2 border-black pb-2 text-center">
+                <h1 className="text-base font-bold tracking-wide text-black">
+                  ใบประมาณราคาก่อสร้าง (Bill of Quantities)
+                </h1>
+                <p className="mt-0.5 text-[11px] text-black">
+                  {waste ? "ปริมาณรวมค่าเผื่อเสียหาย" : "ปริมาณไม่รวมค่าเผื่อเสียหาย"}
+                </p>
+              </div>
+              <table className="mt-2 w-full border-collapse text-[10px] text-black">
+                <tbody>
+                  <tr>
+                    <td className="w-[18%] border border-black bg-slate-100 px-1.5 py-1 font-semibold">
+                      โครงการ
+                    </td>
+                    <td className="border border-black px-1.5 py-1" colSpan={3}>
+                      {projectName || "—"}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="border border-black bg-slate-100 px-1.5 py-1 font-semibold">
+                      ลูกค้า
+                    </td>
+                    <td className="border border-black px-1.5 py-1">
+                      {clientName || "—"}
+                    </td>
+                    <td className="w-[14%] border border-black bg-slate-100 px-1.5 py-1 font-semibold">
+                      วันที่
+                    </td>
+                    <td className="border border-black px-1.5 py-1">
+                      {estimateDate || "—"}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="border border-black bg-slate-100 px-1.5 py-1 font-semibold">
+                      สถานที่
+                    </td>
+                    <td className="border border-black px-1.5 py-1" colSpan={3}>
+                      {siteAddress || "—"}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="border border-black bg-slate-100 px-1.5 py-1 font-semibold">
+                      ผู้เสนอราคา
+                    </td>
+                    <td className="border border-black px-1.5 py-1">
+                      {preparedBy || "—"}
+                    </td>
+                    <td className="border border-black bg-slate-100 px-1.5 py-1 font-semibold">
+                      Factor / VAT
+                    </td>
+                    <td className="border border-black px-1.5 py-1">
+                      ดำเนินการ {ohPct}% · ภาษี {vatPct}% · ส่วนลด{" "}
+                      {money(discount)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
             <div className="grid gap-3 sm:grid-cols-2 print:hidden">
               <div className="space-y-1.5">
@@ -2090,7 +2728,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
         <section className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 shadow-xl shadow-black/20 print:border-slate-300 print:bg-white print:shadow-none">
           <div className="overflow-x-auto">
               {view === "summary" ? (
-                <table className="w-full min-w-[720px] border-collapse text-sm">
+                <table className="w-full min-w-[720px] border-collapse text-sm print:min-w-0 print:text-[9px]">
                   <thead>
                     <tr className="border-b border-slate-800 bg-slate-950/80 text-left">
                       <th className={`${thCls} w-20`}>ลำดับ</th>
@@ -2114,7 +2752,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                         return [
                           <tr
                             key={major.key}
-                            className="border-b border-sky-500/20 bg-sky-500/15"
+                            className="boq-print-major border-b border-sky-500/20 bg-sky-500/15"
                           >
                             <td className="px-3 py-2.5 text-sm font-semibold text-sky-100">
                               {mi + 1}
@@ -2160,7 +2798,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                             return [
                               <tr
                                 key={`sum-arch-lv-${level}`}
-                                className="border-b border-slate-800 bg-slate-800/60"
+                                className="boq-print-group border-b border-slate-800 bg-slate-800/60"
                               >
                                 <td className="px-3 py-2 text-xs font-medium text-slate-300">
                                   {mi + 1}.{li + 1}
@@ -2181,7 +2819,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                                 return (
                                   <tr
                                     key={`sum-arch-${level}-${group}`}
-                                    className="border-b border-slate-800/50 hover:bg-slate-800/30"
+                                    className="boq-print-item border-b border-slate-800/50 hover:bg-slate-800/30"
                                   >
                                     <td className="px-3 py-2 text-xs text-slate-500">
                                       {mi + 1}.{li + 1}.{gi + 1}
@@ -2199,7 +2837,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                               }),
                               <tr
                                 key={`sum-arch-lv-${level}-t`}
-                                className="border-b border-emerald-500/20 bg-emerald-500/10"
+                                className="boq-print-total border-b border-emerald-500/20 bg-emerald-500/10"
                               >
                                 <td
                                   className="px-3 py-2 text-xs font-semibold text-emerald-100"
@@ -2221,7 +2859,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                           }),
                           <tr
                             key={major.key + "-total"}
-                            className="border-b border-emerald-500/30 bg-emerald-600/20"
+                            className="boq-print-grand border-b border-emerald-500/30 bg-emerald-600/20"
                           >
                             <td
                               className="px-3 py-2.5 text-sm font-bold text-emerald-50"
@@ -2246,7 +2884,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                       return [
                         <tr
                           key={major.key}
-                          className="border-b border-sky-500/20 bg-sky-500/15"
+                          className="boq-print-major border-b border-sky-500/20 bg-sky-500/15"
                         >
                           <td className="px-3 py-2.5 text-sm font-semibold text-sky-100">
                             {mi + 1}
@@ -2279,7 +2917,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                           return (
                             <tr
                               key={major.key + "-" + g}
-                              className="border-b border-slate-800/50 hover:bg-slate-800/30"
+                              className="boq-print-group border-b border-slate-800/50 hover:bg-slate-800/30"
                             >
                               <td className="px-3 py-2 text-xs text-slate-500">
                                 {mi + 1}.{gi + 1}
@@ -2297,7 +2935,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                         }),
                         <tr
                           key={major.key + "-total"}
-                          className="border-b border-emerald-500/30 bg-emerald-600/20"
+                          className="boq-print-grand border-b border-emerald-500/30 bg-emerald-600/20"
                         >
                           <td
                             className="px-3 py-2.5 text-sm font-bold text-emerald-50"
@@ -2317,7 +2955,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                         </tr>,
                       ];
                     })}
-                    <tr className="border-t border-slate-700">
+                    <tr className="boq-print-total border-t border-slate-700">
                       <td
                         className="px-3 py-2.5 text-sm font-medium text-slate-300"
                         colSpan={2}
@@ -2328,7 +2966,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                       <td className={moneyCls}>{money(lab)}</td>
                       <td className={moneyCls}>{money(base)}</td>
                     </tr>
-                    <tr className="border-b border-slate-800/60">
+                    <tr className="boq-print-sub border-b border-slate-800/60">
                       <td className="px-3 py-2 text-sm text-slate-400" colSpan={2}>
                         ค่าดำเนินการ {ohPct}%
                       </td>
@@ -2336,7 +2974,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                       <td className={moneyCls}>{money(ohLab)}</td>
                       <td className={moneyCls}>{money(ohMat + ohLab)}</td>
                     </tr>
-                    <tr className="border-b border-slate-800/60">
+                    <tr className="boq-print-sub border-b border-slate-800/60">
                       <td className="px-3 py-2 text-sm text-slate-400" colSpan={2}>
                         ภาษี {vatPct}%
                       </td>
@@ -2344,7 +2982,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                       <td className={moneyCls}>{money(vatLab)}</td>
                       <td className={moneyCls}>{money(vatMat + vatLab)}</td>
                     </tr>
-                    <tr className="border-b border-slate-800/60">
+                    <tr className="boq-print-sub border-b border-slate-800/60">
                       <td className="px-3 py-2 text-sm text-slate-400" colSpan={2}>
                         ส่วนลด
                       </td>
@@ -2352,7 +2990,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                       <td />
                       <td className={moneyCls}>{money(discount)}</td>
                     </tr>
-                    <tr className="bg-gradient-to-r from-amber-500/20 to-amber-500/5">
+                    <tr className="boq-print-grand bg-gradient-to-r from-amber-500/20 to-amber-500/5">
                       <td
                         className="px-3 py-3 text-sm font-bold text-amber-50"
                         colSpan={2}
@@ -2372,7 +3010,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                   </tbody>
                 </table>
               ) : (
-                <table className="w-full min-w-[980px] border-collapse text-sm">
+                <table className="w-full min-w-[980px] border-collapse text-sm print:min-w-0 print:text-[9px]">
                   <thead>
                     <tr className="border-b border-slate-800 bg-slate-950/80 text-left">
                       <th className={thCls}>ลำดับ</th>
@@ -2404,7 +3042,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                           return (
                             <tr
                               key={`${keyPrefix}-item-${i}`}
-                              className="border-b border-slate-800/40 hover:bg-slate-800/25"
+                              className="boq-print-item border-b border-slate-800/40 hover:bg-slate-800/25"
                             >
                               <td className="px-3 py-2 text-xs text-slate-500">
                                 {i + 1}
@@ -2463,12 +3101,12 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                         const gLab = sumOf(items, "labor");
                         const styles =
                           variant === "major"
-                            ? "border-b border-emerald-500/30 bg-emerald-600/25 text-emerald-50"
+                            ? "boq-print-grand border-b border-emerald-500/30 bg-emerald-600/25 text-emerald-50"
                             : variant === "level"
-                              ? "border-b border-emerald-500/20 bg-emerald-500/15 text-emerald-100"
+                              ? "boq-print-total border-b border-emerald-500/20 bg-emerald-500/15 text-emerald-100"
                               : variant === "group"
-                                ? "border-b border-slate-700 bg-slate-800/80 text-slate-100"
-                                : "border-b border-slate-800/80 bg-slate-900/90 text-slate-300";
+                                ? "boq-print-total border-b border-slate-700 bg-slate-800/80 text-slate-100"
+                                : "boq-print-total border-b border-slate-800/80 bg-slate-900/90 text-slate-300";
                         return (
                           <tr key={key} className={styles}>
                             <td
@@ -2496,7 +3134,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                         return [
                           <tr
                             key={major.key}
-                            className="border-b border-sky-500/20 bg-sky-500/15"
+                            className="boq-print-major border-b border-sky-500/20 bg-sky-500/15"
                           >
                             <td
                               className="px-3 py-2.5 text-sm font-semibold text-sky-50"
@@ -2523,7 +3161,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                             return [
                               <tr
                                 key={major.key + "-" + g}
-                                className="border-b border-slate-700 bg-slate-800/50"
+                                className="boq-print-group border-b border-slate-700 bg-slate-800/50"
                               >
                                 <td
                                   className="px-3 py-2 text-xs font-semibold text-white"
@@ -2554,7 +3192,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                       return [
                         <tr
                           key={major.key}
-                          className="border-b border-sky-500/20 bg-sky-500/15"
+                          className="boq-print-major border-b border-sky-500/20 bg-sky-500/15"
                         >
                           <td
                             className="px-3 py-2.5 text-sm font-semibold text-sky-50"
@@ -2592,7 +3230,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                           return [
                             <tr
                               key={`arch-lv-${level}`}
-                              className="border-b border-slate-700 bg-slate-800/70"
+                              className="boq-print-group border-b border-slate-700 bg-slate-800/70"
                             >
                               <td
                                 className="px-3 py-2 text-xs font-semibold text-white"
@@ -2649,7 +3287,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                                 return [
                                   <tr
                                     key={`arch-${level}-${group}`}
-                                    className="border-b border-slate-700/80 bg-slate-800/40"
+                                    className="boq-print-group border-b border-slate-700/80 bg-slate-800/40"
                                   >
                                     <td
                                       className="px-3 py-2 text-xs font-semibold text-sky-100"
@@ -2666,7 +3304,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                                     return [
                                       <tr
                                         key={`arch-${level}-${group}-${sub}-h`}
-                                        className="border-b border-slate-800/60 bg-slate-950/40"
+                                        className="boq-print-sub border-b border-slate-800/60 bg-slate-950/40"
                                       >
                                         <td
                                           className="px-3 py-1.5 pl-6 text-[11px] font-medium text-slate-300"
@@ -2699,7 +3337,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
                               return [
                                 <tr
                                   key={`arch-${level}-${group}`}
-                                  className="border-b border-slate-700/80 bg-slate-800/40"
+                                  className="boq-print-group border-b border-slate-700/80 bg-slate-800/40"
                                 >
                                   <td
                                     className="px-3 py-2 text-xs font-semibold text-sky-100"

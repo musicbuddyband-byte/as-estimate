@@ -12,6 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import MasterSelect from "@/components/MasterSelect";
+import { filterMaster } from "@/lib/masterFilter";
 
 // ===================== Types =====================
 
@@ -19,6 +20,7 @@ export type MasterItem = {
   id: string;
   code?: string | null;
   name: string;
+  short_name?: string | null;
   unit?: string | null;
   unit_price?: number | null;
   item_type?: string | null; // material | labor
@@ -292,17 +294,71 @@ export default function RoofMaterialsCard({
   value,
   onChange,
 }: Props) {
-  const materials = useMemo(
-    () =>
-      masterItems.filter(
-        (m) => m.item_type === "material" || !m.item_type
-      ),
-    [masterItems]
-  );
-  const labors = useMemo(
-    () => masterItems.filter((m) => m.item_type === "labor"),
-    [masterItems]
-  );
+  /**
+   * วัสดุ: material หรือไม่ระบุประเภท · ค่าแรง: labor เท่านั้น
+   * (คลังบริษัทบางรายการ item_type ว่าง — ต้องไม่ตัดทิ้ง)
+   * แบบเดียวกับ footing-client
+   */
+  const filterItems = (type: "material" | "labor") =>
+    masterItems.filter((i) => {
+      const t = (i.item_type || "").trim().toLowerCase();
+      if (type === "labor") return t === "labor";
+      return t !== "labor";
+    });
+
+  const toItems = (list: MasterItem[]) =>
+    list.map((i) => ({
+      id: i.id,
+      name: i.short_name ? `${i.short_name} — ${i.name}` : i.name,
+      code: i.code ?? undefined,
+      unit: i.unit ?? undefined,
+    }));
+
+  /** รายการแนะนำตามหมวดอยู่บน · ตามด้วยรายการอื่นทั้งหมด */
+  const mergePreferred = (preferred: MasterItem[], all: MasterItem[]) => {
+    const seen = new Set(preferred.map((x) => x.id));
+    return [...preferred, ...all.filter((x) => !seen.has(x.id))];
+  };
+
+  const allMat = useMemo(() => filterItems("material"), [masterItems]);
+  const allLab = useMemo(() => filterItems("labor"), [masterItems]);
+
+  /** keywords แนะนำตามชนิดวัสดุหลังคา */
+  const preferredKw = (key: string): string[] => {
+    switch (key) {
+      case "covering":
+        return ["กระเบื้อง", "หลังคา", "เมทัลชีท", "metal"];
+      case "end_cap":
+      case "hip_cap":
+      case "ridge_cap":
+      case "three_way":
+        return ["ครอบ", "สัน", "หลังคา"];
+      case "fascia":
+        return ["เชิงชาย", "ไม้", "หลังคา"];
+      case "bird_stop":
+        return ["กันนก", "หลังคา"];
+      case "gutter":
+        return ["รางน้ำ", "หลังคา"];
+      case "valley":
+        return ["ตะเข้", "valley", "หลังคา"];
+      case "insulation":
+        return ["ฉนวน", "กันร้อน"];
+      default:
+        return ["หลังคา"];
+    }
+  };
+
+  const matOptsFor = (key: string, mode: UnitMode) => {
+    const preferred = filterMaster(masterItems, "material", preferredKw(key));
+    const merged = mergePreferred(preferred, allMat);
+    return toItems(filterByUnitMode(merged, mode));
+  };
+
+  const labOptsFor = (key: string, mode: UnitMode) => {
+    const preferred = filterMaster(masterItems, "labor", preferredKw(key));
+    const merged = mergePreferred(preferred, allLab);
+    return toItems(filterByUnitMode(merged, mode));
+  };
 
   const updateLine = (id: string, patch: Partial<MaterialLine>) => {
     onChange(value.map((l) => (l.id === id ? { ...l, ...patch } : l)));
@@ -479,14 +535,7 @@ export default function RoofMaterialsCard({
                   <div className="space-y-1">
                     <Label className="text-xs text-slate-400">วัสดุ</Label>
                     <MasterSelect
-                      items={filterByUnitMode(materials, line.unit_mode).map(
-                        (m) => ({
-                          id: m.id,
-                          name: m.name,
-                          code: m.code,
-                          unit: m.unit,
-                        })
-                      )}
+                      items={matOptsFor(line.key, line.unit_mode)}
                       value={line.mat_id}
                       onChange={(id) => updateLine(line.id, { mat_id: id })}
                       placeholder="— เลือกวัสดุ (ตามหน่วย) —"
@@ -501,14 +550,7 @@ export default function RoofMaterialsCard({
                   <div className="space-y-1">
                     <Label className="text-xs text-slate-400">ค่าแรง</Label>
                     <MasterSelect
-                      items={filterByUnitMode(labors, line.unit_mode).map(
-                        (m) => ({
-                          id: m.id,
-                          name: m.name,
-                          code: m.code,
-                          unit: m.unit,
-                        })
-                      )}
+                      items={labOptsFor(line.key, line.unit_mode)}
                       value={line.lab_id}
                       onChange={(id) => updateLine(line.id, { lab_id: id })}
                       placeholder="— เลือกค่าแรง (ตามหน่วย) —"

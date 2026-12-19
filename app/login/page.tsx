@@ -115,6 +115,11 @@ export default function LoginPage() {
           >
             {loading ? "กำลังเข้าสู่ระบบ..." : "เข้าสู่ระบบ"}
           </button>
+          <p className="text-center text-sm text-gray-500 mt-2">
+  <a href="/auth/forgot-password" className="text-blue-600 hover:underline">
+    ลืมรหัสผ่าน?
+  </a>
+</p>
         </form>
       </div>
     </div>

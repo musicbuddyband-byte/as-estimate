@@ -670,7 +670,7 @@ export default function RoofClient({ projectId }: { projectId: string }) {
         const { data: master } = await supabase
           .from("master_items")
           .select(
-            "id, code, name, unit, item_type, category, sub_category, unit_price, default_waste, cover_per_m2, cover_per_m, cover_length_m, standard_length, unit_weight"
+            "id, code, name, short_name, unit, item_type, category, sub_category, unit_price, default_waste, cover_per_m2, cover_per_m, cover_length_m, standard_length, unit_weight"
           )
           .eq("is_active", true)
           .order("name");

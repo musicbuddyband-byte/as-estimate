@@ -12,6 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import MasterSelect from "@/components/MasterSelect";
+import { filterMaster } from "@/lib/masterFilter";
 import type { MasterItem } from "./RoofMaterialsCard";
 
 // ===================== Types =====================
@@ -248,34 +249,65 @@ export default function RoofFrameCard({
   onChange,
 }: Props) {
   const lines = value?.length ? value : [];
+  /**
+   * วัสดุ: material หรือไม่ระบุประเภท · ค่าแรง: labor เท่านั้น
+   * แบบเดียวกับ footing-client
+   */
+  const filterItems = (type: "material" | "labor") =>
+    masterItems.filter((i) => {
+      const t = (i.item_type || "").trim().toLowerCase();
+      if (type === "labor") return t === "labor";
+      return t !== "labor";
+    });
+
+  const toItems = (list: MasterItem[]) =>
+    list.map((i) => ({
+      id: i.id,
+      name: i.short_name ? `${i.short_name} — ${i.name}` : i.name,
+      code: i.code ?? undefined,
+      unit: i.unit ?? undefined,
+    }));
+
+  const mergePreferred = (preferred: MasterItem[], all: MasterItem[]) => {
+    const seen = new Set(preferred.map((x) => x.id));
+    return [...preferred, ...all.filter((x) => !seen.has(x.id))];
+  };
+
+  const allMat = useMemo(() => filterItems("material"), [masterItems]);
+  const allLab = useMemo(() => filterItems("labor"), [masterItems]);
+
+  /** วัสดุโครงทั่วไป: เหล็ก / ไม้ ขึ้นก่อน แล้วตามด้วยทั้งหมด */
   const materials = useMemo(
     () =>
-      masterItems.filter(
-        (m) => m.item_type === "material" || !m.item_type
+      mergePreferred(
+        filterMaster(masterItems, "material", ["เหล็ก", "ไม้", "โครง"]),
+        allMat
       ),
-    [masterItems]
+    [masterItems, allMat]
   );
-  /** วัสดุจากมาตรฐานโครงทรัส (sub_category หรือชื่อ) */
-  const trussPackages = useMemo(() => {
-    const all = materials;
-    const tagged = all.filter((m) => {
-      const sub = (m.sub_category || "").toLowerCase();
-      const name = (m.name || "").toLowerCase();
-      const cat = (m.category || "").toLowerCase();
-      return (
-        sub.includes("ทรัส") ||
-        sub.includes("truss") ||
-        name.includes("ทรัส") ||
-        name.includes("truss") ||
-        name.includes("โครง")
-      );
-    });
-    return tagged.length > 0 ? tagged : all;
-  }, [materials]);
+
+  /** ชุดทรัส: ทรัส/truss ขึ้นก่อน แล้วตามด้วยวัสดุทั้งหมด */
+  const trussPackages = useMemo(
+    () =>
+      mergePreferred(
+        filterMaster(masterItems, "material", ["ทรัส", "truss", "โครง"]),
+        allMat
+      ),
+    [masterItems, allMat]
+  );
+
+  /** ค่าแรงโครง */
   const labors = useMemo(
-    () => masterItems.filter((m) => m.item_type === "labor"),
-    [masterItems]
+    () =>
+      mergePreferred(
+        filterMaster(masterItems, "labor", ["เหล็ก", "ไม้", "โครง", "ทรัส"]),
+        allLab
+      ),
+    [masterItems, allLab]
   );
+
+  const matSelectItems = (list: MasterItem[]) => toItems(list);
+  const labSelectItems = toItems(labors);
 
   const rad = (Math.min(80, Math.max(0, pitchDeg)) * Math.PI) / 180;
   const cos = Math.cos(rad) > 1e-9 ? Math.cos(rad) : 1;
@@ -791,12 +823,7 @@ export default function RoofFrameCard({
                   <div className="space-y-1">
                     <Label className="text-xs text-slate-400">วัสดุ</Label>
                     <MasterSelect
-                      items={matList.map((m) => ({
-                        id: m.id,
-                        name: m.name,
-                        code: m.code,
-                        unit: m.unit,
-                      }))}
+                      items={matSelectItems(matList)}
                       value={line.mat_id}
                       onChange={(id: string) =>
                         updateLine(line.id, { mat_id: id })
@@ -813,12 +840,7 @@ export default function RoofFrameCard({
                   <div className="space-y-1">
                     <Label className="text-xs text-slate-400">แรงงาน</Label>
                     <MasterSelect
-                      items={labors.map((m) => ({
-                        id: m.id,
-                        name: m.name,
-                        code: m.code,
-                        unit: m.unit,
-                      }))}
+                      items={labSelectItems}
                       value={line.lab_id}
                       onChange={(id: string) =>
                         updateLine(line.id, { lab_id: id })

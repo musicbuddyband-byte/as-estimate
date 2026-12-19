@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 import MasterSelect from "@/components/MasterSelect";
-import { filterMaster, withFallback } from "@/lib/masterFilter";
+import { filterMaster } from "@/lib/masterFilter";
 import CheckResultTable from "@/components/check/CheckResultTable";
 import ReportByLevel from "@/components/report/ReportByLevel";
 import SlabDiagram from "@/components/slab/SlabDiagram";
@@ -596,150 +596,155 @@ export default function SlabClient({ projectId }: { projectId: string }) {
 
 
 
- const materialOptions = useMemo(
-  () =>
-    masterItems.filter(
-      (m) => !m.item_type || m.item_type === "material"
-    ),
-  [masterItems]
-);
-const laborOptions = useMemo(
-  () =>
-    masterItems.filter((m) => !m.item_type || m.item_type === "labor"),
-  [masterItems]
-);
+  /** วัสดุ: material หรือไม่ระบุประเภท · ค่าแรง: labor เท่านั้น
+   *  (คลังบริษัทบางรายการ item_type ว่าง — ต้องไม่ตัดทิ้ง)
+   */
+  const filterItems = (type: "material" | "labor") =>
+    masterItems.filter((m) => {
+      const t = (m.item_type || "").trim().toLowerCase();
+      if (type === "labor") return t === "labor";
+      return t !== "labor";
+    });
 
+  /**
+   * รายการแนะนำตามหมวดอยู่บน · ตามด้วยรายการอื่นทั้งหมด (รวมคลังบริษัท)
+   * ไม่ใช้ withFallback แบบ "ว่างถึงค่อยโชว์ทั้งหมด"
+   */
+  const mergePreferred = (preferred: MasterOpt[], all: MasterOpt[]) => {
+    const seen = new Set(preferred.map((x) => x.id));
+    return [...preferred, ...all.filter((x) => !seen.has(x.id))];
+  };
 
-const withFallback = (list: MasterOpt[], all: MasterOpt[]) =>
-  list.length > 0 ? list : all;
+  const allMat = useMemo(() => filterItems("material"), [masterItems]);
+  const allLab = useMemo(() => filterItems("labor"), [masterItems]);
 
-const optsConcreteMat = useMemo(
-  () => filterMaster(masterItems,"material", ["คอนกรีต",]),
-  [masterItems]
-);
-const optsConcreteLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["คอนกรีต",]),
-  [masterItems]
-);
+  const optsConcreteMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["คอนกรีต"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsConcreteLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["คอนกรีต"]), allLab),
+    [masterItems, allLab]
+  );
 
-const optsFormMat = useMemo(
-  () => filterMaster(masterItems,"material", ["ไม้แบบ",]),
-  [masterItems]
-);
-const optsFormLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["ไม้แบบ",]),
-  [masterItems]
-);
-//ค้ำยัน ตุ๊กตา
-const optsPropMat = useMemo(
-  () => filterMaster(masterItems,"material", ["ไม้แบบ",]),
-  [masterItems]
-);
-const optsPropLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["ไม้แบบ",]),
-  [masterItems]
-);
-//คร่าว ไม้คร่าว
-const optsCleatMat = useMemo(
-  () => filterMaster(masterItems,"material", ["ไม้แบบ",]),
-  [masterItems]
-);
-const optsCleatLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["ไม้แบบ",]),
-  [masterItems]
-);
-//ตง
-const optsJoistMat = useMemo(
-  () => filterMaster(masterItems,"material", ["ไม้แบบ",]),
-  [masterItems]
-);
-const optsJoistLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["ไม้แบบ",]),
-  [masterItems]
-);
-//ตะปู
-const optsNailMat = useMemo(
-  () => filterMaster(masterItems,"material", ["ลวด,ตะปู",]),
-  [masterItems]
-);
-//ทราย
-const optsSandMat = useMemo(
-  () => filterMaster(masterItems,"material", ["งานดินและปรับระดับ",]),
-  [masterItems]
-);
-const optsSandLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["งานดินและปรับระดับ",]),
-  [masterItems]
-);
-//ดินถม
-const optsFillMat = useMemo(
-  () => filterMaster(masterItems,"material", ["งานดินและปรับระดับ",]),
-  [masterItems]
-);
-const optsFillLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["งานดินและปรับระดับ",]),
-  [masterItems]
-);
-//พลาสติคกันชื้น
-const optsMoistureMat = useMemo(
-  () => filterMaster(masterItems,"material", ["งานดินและปรับระดับ",]),
-  [masterItems]
-);
-const optsMoistureLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["งานดินและปรับระดับ",]),
-  [masterItems]
-);
-//คอนกรีต topping
-const optsToppingMat = useMemo(
-  () => filterMaster(masterItems,"material", ["คอนกรีต",]),
-  [masterItems]
-);
-const optsToppingLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["คอนกรีต",]),
-  [masterItems]
-);
+  const optsFormMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["ไม้แบบ"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsFormLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["ไม้แบบ"]), allLab),
+    [masterItems, allLab]
+  );
+  // ค้ำยัน ตุ๊กตา
+  const optsPropMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["ไม้แบบ"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsPropLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["ไม้แบบ"]), allLab),
+    [masterItems, allLab]
+  );
+  // คร่าว ไม้คร่าว
+  const optsCleatMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["ไม้แบบ"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsCleatLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["ไม้แบบ"]), allLab),
+    [masterItems, allLab]
+  );
+  // ตง
+  const optsJoistMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["ไม้แบบ"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsJoistLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["ไม้แบบ"]), allLab),
+    [masterItems, allLab]
+  );
+  // ตะปู
+  const optsNailMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["ลวด,ตะปู"]), allMat),
+    [masterItems, allMat]
+  );
+  // ทราย
+  const optsSandMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["งานดินและปรับระดับ"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsSandLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["งานดินและปรับระดับ"]), allLab),
+    [masterItems, allLab]
+  );
+  // ดินถม
+  const optsFillMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["งานดินและปรับระดับ"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsFillLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["งานดินและปรับระดับ"]), allLab),
+    [masterItems, allLab]
+  );
+  // พลาสติกกันชื้น
+  const optsMoistureMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["งานดินและปรับระดับ"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsMoistureLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["งานดินและปรับระดับ"]), allLab),
+    [masterItems, allLab]
+  );
+  // คอนกรีต topping
+  const optsToppingMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["คอนกรีต"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsToppingLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["คอนกรีต"]), allLab),
+    [masterItems, allLab]
+  );
 
-const optsPrecastMat = useMemo(
-  () => filterMaster(masterItems,"material", ["แผ่นพื้นสำเร็จรูป",]),
-  [masterItems]
-);
-const optsPrecastLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["แผ่นพื้นสำเร็จรูป",]),
-  [masterItems]
-);
-//เหล็ก Bearing bar บาร์รับน้ำหนัก
-const optsBarMat = useMemo(
-  () => filterMaster(masterItems,"material", ["แผ่นพื้นสำเร็จรูป",]),
-  [masterItems]
-);
-const optsBarLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["แผ่นพื้นสำเร็จรูป",]),
-  [masterItems]
-);
-//ตะแกรงไวเมส
-const optsMeshMat = useMemo(
-  () => filterMaster(masterItems,"material", ["เหล็กเส้น",]),
-  [masterItems]
-);
-const optsMeshLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["เหล็กเส้น",]),
-  [masterItems]
-);
+  const optsPrecastMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["แผ่นพื้นสำเร็จรูป"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsPrecastLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["แผ่นพื้นสำเร็จรูป"]), allLab),
+    [masterItems, allLab]
+  );
+  // เหล็ก Bearing bar
+  const optsBarMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["แผ่นพื้นสำเร็จรูป"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsBarLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["แผ่นพื้นสำเร็จรูป"]), allLab),
+    [masterItems, allLab]
+  );
+  // ตะแกรงไวเมช
+  const optsMeshMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["เหล็กเส้น"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsMeshLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["เหล็กเส้น"]), allLab),
+    [masterItems, allLab]
+  );
 
-// ===== เหล็กเสริม =====
-const optsRebarMat = useMemo(
-  () => filterMaster(masterItems,"material", ["เหล็กเส้น"]),
-  [masterItems]
-);
-const optsRebarLab = useMemo(
-  () => filterMaster(masterItems,"labor", ["เหล็กเส้น"]),
-  [masterItems]
-);
-const optsWireMat = useMemo(
-  () => filterMaster(masterItems,"material", ["ลวด,ตะปู"]),
-  [masterItems]
-);
-// ===== จบชุดกรอง =====
+  // ===== เหล็กเสริม =====
+  const optsRebarMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["เหล็กเส้น"]), allMat),
+    [masterItems, allMat]
+  );
+  const optsRebarLab = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "labor", ["เหล็กเส้น"]), allLab),
+    [masterItems, allLab]
+  );
+  const optsWireMat = useMemo(
+    () => mergePreferred(filterMaster(masterItems, "material", ["ลวด,ตะปู"]), allMat),
+    [masterItems, allMat]
+  );
+  // ===== จบชุดกรอง =====
 
 const stdConcrete = useMemo(
   () =>

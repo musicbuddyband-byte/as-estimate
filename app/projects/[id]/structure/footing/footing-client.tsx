@@ -7,8 +7,7 @@
    - FootingPreview (วาดภาพ)
    - ฟังก์ชันรูปดัดเหล็ก
    ========================================================= */
-import { useState, useRef, useEffect, Fragment } from "react";
-import { createPortal } from "react-dom";
+import { useState, useEffect, Fragment } from "react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -16,6 +15,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
+import MasterSelect from "@/components/MasterSelect";
 import { filterMaster } from "@/lib/masterFilter";
 import { FootingPreview, FOOTING_PRESETS, type FootingPreset } from "@/components/FootingPreview";
 import {
@@ -312,170 +312,6 @@ const emptyForm = (): FormState => ({
   rebar: emptyRebar(),
 });
 
-/* Dropdown ค้นหาได้ สำหรับเลือก Master Item
-   - ใช้ Portal ไม่ถูกตัดใน Card
-   - เลื่อนรายการใน panel ไม่ปิด
-   - เลื่อนหน้าเว็บ / ย่อหน้าจอ → อัปเดตตำแหน่ง ไม่ปิดทันที
-*/
-function MasterSelect({
-  items,
-  value,
-  onChange,
-  placeholder = "-- เลือก --",
-  allowEmpty = true,
-}: {
-  items: { id: string; label: string }[];
-  value: string;
-  onChange: (id: string) => void;
-  placeholder?: string;
-  allowEmpty?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const [q, setQ] = useState("");
-  const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-
-  const selected = items.find((i) => i.id === value);
-  const filtered = items.filter((i) => {
-    if (!q.trim()) return true;
-    return i.label.toLowerCase().includes(q.trim().toLowerCase());
-  });
-
-  function updatePosition() {
-    const el = btnRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    setPos({
-      top: r.bottom + 4,
-      left: r.left,
-      width: r.width,
-    });
-  }
-
-  function openPanel() {
-    updatePosition();
-    setQ("");
-    setOpen(true);
-  }
-
-  function closePanel() {
-    setOpen(false);
-    setQ("");
-  }
-
-  useEffect(() => {
-    if (!open) return;
-
-    function onDoc(e: MouseEvent) {
-      const t = e.target as Node;
-      if (btnRef.current?.contains(t)) return;
-      if (panelRef.current?.contains(t)) return;
-      closePanel();
-    }
-
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") closePanel();
-    }
-
-    // เลื่อนหน้า / ย่อจอ → ขยับตำแหน่ง panel ตามปุ่ม (ไม่ปิด)
-    function onReposition(e: Event) {
-      // ถ้าเลื่อนอยู่ในรายการ dropdown เอง → ไม่ต้องทำอะไร
-      const t = e.target as Node | null;
-      if (t && panelRef.current?.contains(t)) return;
-      updatePosition();
-    }
-
-    document.addEventListener("mousedown", onDoc);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", onReposition, true);
-    window.addEventListener("resize", onReposition);
-
-    return () => {
-      document.removeEventListener("mousedown", onDoc);
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", onReposition, true);
-      window.removeEventListener("resize", onReposition);
-    };
-  }, [open]);
-
-  return (
-    <div className="relative">
-      <button
-        ref={btnRef}
-        type="button"
-        className="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-slate-700 bg-slate-950 px-3 text-left text-sm text-slate-100"
-        onClick={() => {
-          if (open) closePanel();
-          else openPanel();
-        }}
-      >
-        <span className={selected ? "text-slate-100 truncate" : "text-slate-400 truncate"}>
-          {selected ? selected.label : placeholder}
-        </span>
-        <span className="text-slate-400 text-xs shrink-0">{open ? "▲" : "▼"}</span>
-      </button>
-
-      {open &&
-        pos &&
-        createPortal(
-          <div
-            ref={panelRef}
-            className="fixed z-[9999] rounded-md border border-slate-700 bg-slate-900 shadow-xl shadow-black/40"
-            style={{
-              top: pos.top,
-              left: pos.left,
-              width: pos.width,
-            }}
-          >
-            <div className="p-2 border-b">
-              <input
-                autoFocus
-                className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 px-2 text-sm text-slate-100"
-                placeholder="พิมพ์ค้นหา..."
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                onClick={(e) => e.stopPropagation()}
-              />
-            </div>
-            <div className="max-h-48 overflow-y-auto">
-              {allowEmpty && (
-                <button
-                  type="button"
-                  className="w-full text-left px-3 py-2 text-sm text-slate-500 hover:bg-slate-800"
-                  onClick={() => {
-                    onChange("");
-                    closePanel();
-                  }}
-                >
-                  {placeholder}
-                </button>
-              )}
-              {filtered.map((i) => (
-                <button
-                  key={i.id}
-                  type="button"
-                  className={`w-full text-left px-3 py-2 text-sm hover:bg-sky-500/15 ${
-                    i.id === value ? "bg-sky-500/20 text-sky-200" : ""
-                  }`}
-                  onClick={() => {
-                    onChange(i.id);
-                    closePanel();
-                  }}
-                >
-                  {i.label}
-                </button>
-              ))}
-              {filtered.length === 0 && (
-                <p className="px-3 py-2 text-xs text-slate-500">ไม่พบรายการ</p>
-              )}
-            </div>
-          </div>,
-          document.body
-        )}
-    </div>
-  );
-}
 
 export default function FootingClient({ projectId }: { projectId: string }) {
   const router = useRouter();
@@ -596,8 +432,16 @@ export default function FootingClient({ projectId }: { projectId: string }) {
   const getItem = (id: string | null | undefined) =>
     items.find((i) => i.id === id) || null;
 
+    /** วัสดุ: material หรือไม่ระบุประเภท · ค่าแรง: labor เท่านั้น
+     *  (คลังบริษัทบางรายการ item_type ว่าง — ต้องไม่ตัดทิ้ง)
+     */
     const filterItems = (type: "material" | "labor") =>
-    items.filter((i) => i.item_type === type);
+    items.filter((i) => {
+      const t = (i.item_type || "").trim().toLowerCase();
+      if (type === "labor") return t === "labor";
+      // material: รวมที่ไม่ใช่ labor (ว่าง / material / อื่นที่ไม่ใช่ค่าแรง)
+      return t !== "labor";
+    });
 
   const pushResult = (
     list: ResultRow[],
@@ -1587,79 +1431,99 @@ function calcRebarLength(
     return qtyKg / (uw * stdLen);
   };
 
-      const toOpts = (list: MasterItem[]) =>
-    list.map((i) => ({ id: i.id, label: itemLabel(i) }));
+  /** แปลง Master → รูปแบบ shared MasterSelect (มีอักษรวิ่ง) */
+  const toItems = (list: MasterItem[]) =>
+    list.map((i) => ({
+      id: i.id,
+      name: i.short_name ? `${i.short_name} — ${i.name}` : i.name,
+      code: i.code,
+      unit: i.unit,
+    }));
+
+  /**
+   * รายการแนะนำตามหมวดอยู่บน · ตามด้วยรายการอื่นทั้งหมด (รวมคลังบริษัท)
+   * ไม่ใช้ withFallback แบบ "ว่างถึงค่อยโชว์ทั้งหมด" เพราะถ้ามีวัสดุระบบอยู่แล้ว
+   * รายการคลังจะไม่ถูกเติม
+   */
+  const mergePreferred = (preferred: MasterItem[], all: MasterItem[]) => {
+    const seen = new Set(preferred.map((x) => x.id));
+    return [...preferred, ...all.filter((x) => !seen.has(x.id))];
+  };
 
   const allMat = filterItems("material");
   const allLab = filterItems("labor");
 
-  // กรองตามกลุ่ม — ปรับ keywords ให้ตรง Master จริงได้
-  const optsConcreteMat = toOpts(
-    filterMaster(items, "material", ["คอนกรีต"])
+  const optsConcreteMat = toItems(
+    mergePreferred(filterMaster(items, "material", ["คอนกรีต"]), allMat)
   );
-  const optsConcreteLab = toOpts(
-    filterMaster(items, "labor", ["คอนกรีต"])
-  );
-
-  const optsLeanMat = toOpts(
-    filterMaster(items, "material", ["คอนกรีต"])
-  );
-  const optsLeanLab = toOpts(
-    filterMaster(items, "labor", ["คอนกรีต"])
+  const optsConcreteLab = toItems(
+    mergePreferred(filterMaster(items, "labor", ["คอนกรีต"]), allLab)
   );
 
-  const optsPileMat = toOpts(
-    filterMaster(items, "material", ["เสาเข็ม"])
+  const optsLeanMat = toItems(
+    mergePreferred(filterMaster(items, "material", ["คอนกรีต"]), allMat)
   );
-  const optsPileLab = toOpts(
-    filterMaster(items, "labor", ["เสาเข็ม"])
-  );
-
-  const optsSandMat = toOpts(
-    filterMaster(items, "material", ["งานดินและปรับระดับ"])
+  const optsLeanLab = toItems(
+    mergePreferred(filterMaster(items, "labor", ["คอนกรีต"]), allLab)
   );
 
-  const optsFormMat = toOpts(
-    filterMaster(items, "material", ["ไม้แบบ"])
+  const optsPileMat = toItems(
+    mergePreferred(filterMaster(items, "material", ["เสาเข็ม"]), allMat)
   );
-  const optsFormLab = toOpts(
-    filterMaster(items, "labor", ["ไม้แบบ"])
-  );
-
-  const optsNailMat = toOpts(
-    filterMaster(items, "material", ["ลวด,ตะปู"])
-  );
-  const optsWireMat = toOpts(
-    filterMaster(items, "material", ["ลวด,ตะปู"])
+  const optsPileLab = toItems(
+    mergePreferred(filterMaster(items, "labor", ["เสาเข็ม"]), allLab)
   );
 
-  const optsPropMat = toOpts(
-    filterMaster(items, "material", ["ไม้แบบ"])
-  );
-  const optsKeraMat = toOpts(
-    filterMaster(items, "material", ["ไม้แบบ"])
-  );
-
-  const optsExcavateLab = toOpts(
-    filterMaster(items, "labor", ["งานดินและปรับระดับ"])
-  );
-  const optsBackfillLab = toOpts(
-    filterMaster(items, "labor", ["งานดินและปรับระดับ"])
+  const optsSandMat = toItems(
+    mergePreferred(
+      filterMaster(items, "material", ["งานดินและปรับระดับ"]),
+      allMat
+    )
   );
 
-  const optsRebarMat = toOpts(
-    filterMaster(items, "material", ["เหล็กเส้น"])
+  const optsFormMat = toItems(
+    mergePreferred(filterMaster(items, "material", ["ไม้แบบ"]), allMat)
   );
-  const optsRebarLab = toOpts(
-    filterMaster(items, "labor", ["เหล็กเส้น"])
+  const optsFormLab = toItems(
+    mergePreferred(filterMaster(items, "labor", ["ไม้แบบ"]), allLab)
   );
 
-  // fallback ถ้ากรองแล้วว่าง
-  const withFb = (list: { id: string; label: string }[], all: MasterItem[]) =>
-    list.length > 0 ? list : toOpts(all);
+  const optsNailMat = toItems(
+    mergePreferred(filterMaster(items, "material", ["ลวด,ตะปู"]), allMat)
+  );
+  const optsWireMat = toItems(
+    mergePreferred(filterMaster(items, "material", ["ลวด,ตะปู"]), allMat)
+  );
 
-  const materialOptions = toOpts(allMat); // ถ้าจุดไหนยังใช้รวม
-  const laborOptions = toOpts(allLab);
+  const optsPropMat = toItems(
+    mergePreferred(filterMaster(items, "material", ["ไม้แบบ"]), allMat)
+  );
+  const optsKeraMat = toItems(
+    mergePreferred(filterMaster(items, "material", ["ไม้แบบ"]), allMat)
+  );
+
+  const optsExcavateLab = toItems(
+    mergePreferred(
+      filterMaster(items, "labor", ["งานดินและปรับระดับ"]),
+      allLab
+    )
+  );
+  const optsBackfillLab = toItems(
+    mergePreferred(
+      filterMaster(items, "labor", ["งานดินและปรับระดับ"]),
+      allLab
+    )
+  );
+
+  const optsRebarMat = toItems(
+    mergePreferred(filterMaster(items, "material", ["เหล็กเส้น"]), allMat)
+  );
+  const optsRebarLab = toItems(
+    mergePreferred(filterMaster(items, "labor", ["เหล็กเส้น"]), allLab)
+  );
+
+  const materialOptions = toItems(allMat);
+  const laborOptions = toItems(allLab);
 
   const visibleReport = reportRows.filter((r) => {
     const qty = reportWaste ? r.quantity_with_waste : r.quantity_raw;

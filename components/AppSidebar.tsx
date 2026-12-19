@@ -213,6 +213,13 @@ export default function AppSidebar({ projectId, projectName }: Props) {
         <button type="button" className={linkClass("/")} onClick={() => go("/")}>
           หน้าแรก / โปรเจกต์
         </button>
+        <button
+          type="button"
+          className={linkClass("/org-master")}
+          onClick={() => go("/org-master")}
+        >
+          คลังวัสดุบริษัท
+        </button>
 
         {projectId ? (
           <>
@@ -455,28 +462,35 @@ export default function AppSidebar({ projectId, projectName }: Props) {
         {isAdmin ? (
           <>
             <p className="mb-1 mt-4 px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              จัดการระบบ
+              จัดการระบบ (แพลตฟอร์ม)
             </p>
             <button
               type="button"
               className={linkClass("/admin")}
               onClick={() => go("/admin")}
             >
-              สมาชิก / ผู้ใช้
+              สมาชิก · บริษัท
             </button>
             <button
               type="button"
               className={linkClass("/admin/items")}
               onClick={() => go("/admin/items")}
             >
-              Master วัสดุ
+              Master วัสดุกลาง
             </button>
             <button
               type="button"
               className={linkClass("/admin/standards")}
               onClick={() => go("/admin/standards")}
             >
-              Master มาตรฐาน
+              Master มาตรฐานกลาง
+            </button>
+            <button
+              type="button"
+              className={linkClass("/org-master")}
+              onClick={() => go("/org-master")}
+            >
+              คลังวัสดุบริษัท
             </button>
           </>
         ) : null}

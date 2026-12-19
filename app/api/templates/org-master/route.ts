@@ -1,0 +1,73 @@
+import { NextResponse } from "next/server";
+import { readFile, readdir } from "fs/promises";
+import path from "path";
+
+/** GET /api/templates/org-master
+ *  วางที่ app/api/templates/org-master/route.ts
+ */
+export async function GET() {
+  const cwd = process.cwd();
+
+  const candidates = [
+    path.join(cwd, "public", "templates", "scc-org-master-template.xlsx"),
+    path.join(cwd, "public", "scc-org-master-template.xlsx"),
+    path.join(cwd, "public", "templates", "scc-org-master-template.XLSX"),
+    // เผื่อรันจาก monorepo / subdirectory
+    path.join(cwd, "as-estimate", "public", "templates", "scc-org-master-template.xlsx"),
+  ];
+
+  const tried: { path: string; ok: boolean; error?: string }[] = [];
+
+  for (const filePath of candidates) {
+    try {
+      const buf = await readFile(filePath);
+      if (buf.byteLength < 50) {
+        tried.push({ path: filePath, ok: false, error: "file too small" });
+        continue;
+      }
+      return new NextResponse(new Uint8Array(buf), {
+        status: 200,
+        headers: {
+          "Content-Type":
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition":
+            'attachment; filename="scc-org-master-template.xlsx"',
+          "Cache-Control": "no-store",
+        },
+      });
+    } catch (e) {
+      tried.push({
+        path: filePath,
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+
+  // ลิสต์โฟลเดอร์ช่วยไล่ชื่อไฟล์จริง
+  let publicList: string[] = [];
+  let templatesList: string[] = [];
+  try {
+    publicList = await readdir(path.join(cwd, "public"));
+  } catch {
+    publicList = ["(อ่าน public ไม่ได้)"];
+  }
+  try {
+    templatesList = await readdir(path.join(cwd, "public", "templates"));
+  } catch {
+    templatesList = ["(ไม่มีหรืออ่าน templates ไม่ได้)"];
+  }
+
+  return NextResponse.json(
+    {
+      error: "template_not_found",
+      cwd,
+      tried,
+      public_folder: publicList,
+      templates_folder: templatesList,
+      hint:
+        "ชื่อไฟล์ใน templates_folder ต้องมี scc-org-master-template.xlsx ตรงเป๊ะ (ตัวพิมพ์เล็ก)",
+    },
+    { status: 404 }
+  );
+}

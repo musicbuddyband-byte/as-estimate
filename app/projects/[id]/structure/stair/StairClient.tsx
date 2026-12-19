@@ -22,6 +22,7 @@ import CheckResultTable from "@/components/check/CheckResultTable";
 import ReportByLevel from "@/components/report/ReportByLevel";
 
 import MasterSelect from "@/components/MasterSelect";
+import { filterMaster } from "@/lib/masterFilter";
 import type {
   StairFormValues,
   StairCalcResult,
@@ -33,6 +34,7 @@ import { calcStair } from "@/lib/stair/calcStair";
 type MasterOpt = {
   id: string;
   name: string;
+  short_name?: string | null;
   code?: string | null;
   unit?: string | null;
   unit_price?: number | null;
@@ -342,54 +344,58 @@ export function StairClient({ projectId }: { projectId: string }) {
     set(key, (Number.isFinite(n) ? n : 0) as never);
   };
 
-  const materialOptions = useMemo(
-    () =>
-      masterItems.filter(
-        (m) => !m.item_type || m.item_type === "material"
-      ),
-    [masterItems]
-  );
-  const laborOptions = useMemo(
-    () =>
-      masterItems.filter((m) => !m.item_type || m.item_type === "labor"),
-    [masterItems]
-  );
-
-  const filterKw = (type: "material" | "labor", keywords: string[]) =>
-    masterItems.filter((m) => {
-      if (type === "material" && m.item_type === "labor") return false;
-      if (type === "labor" && m.item_type === "material") return false;
-      const blob = `${m.sub_category || ""} ${m.category || ""} ${m.name || ""}`.toLowerCase();
-      return keywords.some((k) => blob.includes(k.toLowerCase()));
+  /**
+   * วัสดุ: material หรือไม่ระบุประเภท · ค่าแรง: labor เท่านั้น
+   * (คลังบริษัทบางรายการ item_type ว่าง — ต้องไม่ตัดทิ้ง)
+   * แบบเดียวกับ footing-client
+   */
+  const filterItems = (type: "material" | "labor") =>
+    masterItems.filter((i) => {
+      const t = (i.item_type || "").trim().toLowerCase();
+      if (type === "labor") return t === "labor";
+      return t !== "labor";
     });
 
-  const optsConcreteMat = useMemo(
-    () => filterKw("material", ["คอนกรีต"]),
-    [masterItems]
-  );
-  const optsConcreteLab = useMemo(
-    () => filterKw("labor", ["คอนกรีต"]),
-    [masterItems]
-  );
-  const optsFormMat = useMemo(
-    () => filterKw("material", ["ไม้แบบ"]),
-    [masterItems]
-  );
-  const optsFormLab = useMemo(
-    () => filterKw("labor", ["ไม้แบบ"]),
-    [masterItems]
-  );
-  const optsRebarMat = useMemo(
-    () => filterKw("material", ["เหล็ก"]),
-    [masterItems]
-  );
-  const optsRebarLab = useMemo(
-    () => filterKw("labor", ["เหล็ก"]),
-    [masterItems]
-  );
+  /** แปลง Master → รูปแบบ shared MasterSelect (มีอักษรวิ่ง) */
+  const toItems = (list: MasterOpt[]) =>
+    list.map((i) => ({
+      id: i.id,
+      name: i.short_name ? `${i.short_name} — ${i.name}` : i.name,
+      code: i.code ?? undefined,
+      unit: i.unit ?? undefined,
+    }));
 
-  const withFb = (list: MasterOpt[], all: MasterOpt[]) =>
-    list.length > 0 ? list : all;
+  /**
+   * รายการแนะนำตามหมวดอยู่บน · ตามด้วยรายการอื่นทั้งหมด (รวมคลังบริษัท)
+   * ไม่ใช้ withFallback แบบ "ว่างถึงค่อยโชว์ทั้งหมด" เพราะถ้ามีวัสดุระบบอยู่แล้ว
+   * รายการคลังจะไม่ถูกเติม
+   */
+  const mergePreferred = (preferred: MasterOpt[], all: MasterOpt[]) => {
+    const seen = new Set(preferred.map((x) => x.id));
+    return [...preferred, ...all.filter((x) => !seen.has(x.id))];
+  };
+
+  const allMat = filterItems("material");
+  const allLab = filterItems("labor");
+
+  const optsConcreteMat = toItems(
+    mergePreferred(filterMaster(masterItems, "material", ["คอนกรีต"]), allMat)
+  );
+  const optsConcreteLab = toItems(
+    mergePreferred(filterMaster(masterItems, "labor", ["คอนกรีต"]), allLab)
+  );
+  const optsFormMat = toItems(
+    mergePreferred(filterMaster(masterItems, "material", ["ไม้แบบ"]), allMat)
+  );
+  const optsFormLab = toItems(
+    mergePreferred(filterMaster(masterItems, "labor", ["ไม้แบบ"]), allLab)
+  );
+  const optsRebarMat = toItems(
+    mergePreferred(filterMaster(masterItems, "material", ["เหล็กเส้น"]), allMat)
+  );
+  const optsRebarLab = toItems(
+    mergePreferred(filterMaster(masterItems, "labor", ["เหล็กเส้น"]), allLab)
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -408,8 +414,8 @@ export function StairClient({ projectId }: { projectId: string }) {
         supabase
           .from("master_items")
           .select(
-  "id, name, code, unit, unit_price, unit_weight, item_type, category, sub_category, default_waste"
-)
+            "id, name, short_name, code, unit, unit_price, unit_weight, item_type, category, sub_category, default_waste"
+          )
           .eq("is_active", true)
           .order("name"),
         supabase
@@ -2010,7 +2016,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>คอนกรีต (วัสดุ)</Label>
                           <MasterSelect
-                            items={withFb(optsConcreteMat, materialOptions)}
+                            items={optsConcreteMat}
                             value={form.landConcreteMatId}
                             onChange={(id) => set("landConcreteMatId", id)}
                             placeholder="-- คอนกรีต --"
@@ -2019,7 +2025,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>คอนกรีต (ค่าแรง)</Label>
                           <MasterSelect
-                            items={withFb(optsConcreteLab, laborOptions)}
+                            items={optsConcreteLab}
                             value={form.landConcreteLabId}
                             onChange={(id) => set("landConcreteLabId", id)}
                             placeholder="-- ค่าแรง --"
@@ -2028,7 +2034,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>ไม้แบบท้อง (วัสดุ)</Label>
                           <MasterSelect
-                            items={withFb(optsFormMat, materialOptions)}
+                            items={optsFormMat}
                             value={form.landFormMatId}
                             onChange={(id) => set("landFormMatId", id)}
                             placeholder="-- ไม้แบบ --"
@@ -2037,7 +2043,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>ไม้แบบท้อง (ค่าแรง)</Label>
                           <MasterSelect
-                            items={withFb(optsFormLab, laborOptions)}
+                            items={optsFormLab}
                             value={form.landFormLabId}
                             onChange={(id) => set("landFormLabId", id)}
                             placeholder="-- ค่าแรง --"
@@ -2046,7 +2052,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>ไม้ค้ำยัน (วัสดุ)</Label>
                           <MasterSelect
-                            items={withFb(optsFormMat, materialOptions)}
+                            items={optsFormMat}
                             value={form.landPropMatId}
                             onChange={(id) => set("landPropMatId", id)}
                             placeholder="-- ค้ำยัน --"
@@ -2065,7 +2071,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1 sm:col-span-2">
                           <Label>ขนาดเหล็ก</Label>
                           <MasterSelect
-                            items={withFb(optsRebarMat, materialOptions)}
+                            items={optsRebarMat}
                             value={form.landBarWMatId}
                             onChange={(id) => set("landBarWMatId", id)}
                             placeholder="-- เหล็ก --"
@@ -2144,7 +2150,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1 sm:col-span-2">
                           <Label>ขนาดเหล็ก</Label>
                           <MasterSelect
-                            items={withFb(optsRebarMat, materialOptions)}
+                            items={optsRebarMat}
                             value={form.landBarLMatId}
                             onChange={(id) => set("landBarLMatId", id)}
                             placeholder="-- เหล็ก --"
@@ -2226,7 +2232,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                     <div className="space-y-1">
                       <Label>ค่าแรงผูกเหล็กชานพัก</Label>
                       <MasterSelect
-                        items={withFb(optsRebarLab, laborOptions)}
+                        items={optsRebarLab}
                         value={form.landRebarLabId}
                         onChange={(id) => set("landRebarLabId", id)}
                         placeholder="-- ค่าแรงเหล็ก --"
@@ -2272,7 +2278,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>คอนกรีต (วัสดุ)</Label>
                           <MasterSelect
-                            items={withFb(optsConcreteMat, materialOptions)}
+                            items={optsConcreteMat}
                             value={form.stepConcreteMatId}
                             onChange={(id) => set("stepConcreteMatId", id)}
                             placeholder="-- คอนกรีต --"
@@ -2281,7 +2287,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>คอนกรีต (ค่าแรง)</Label>
                           <MasterSelect
-                            items={withFb(optsConcreteLab, laborOptions)}
+                            items={optsConcreteLab}
                             value={form.stepConcreteLabId}
                             onChange={(id) => set("stepConcreteLabId", id)}
                             placeholder="-- ค่าแรง --"
@@ -2290,7 +2296,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>ไม้แบบ (วัสดุ)</Label>
                           <MasterSelect
-                            items={withFb(optsFormMat, materialOptions)}
+                            items={optsFormMat}
                             value={form.stepFormMatId}
                             onChange={(id) => set("stepFormMatId", id)}
                             placeholder="-- ไม้แบบ --"
@@ -2299,7 +2305,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>ไม้แบบ (ค่าแรง)</Label>
                           <MasterSelect
-                            items={withFb(optsFormLab, laborOptions)}
+                            items={optsFormLab}
                             value={form.stepFormLabId}
                             onChange={(id) => set("stepFormLabId", id)}
                             placeholder="-- ค่าแรง --"
@@ -2308,7 +2314,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>ไม้คร่าว (วัสดุ)</Label>
                           <MasterSelect
-                            items={withFb(optsFormMat, materialOptions)}
+                            items={optsFormMat}
                             value={form.stepBattenMatId}
                             onChange={(id) => set("stepBattenMatId", id)}
                             placeholder="-- คร่าว --"
@@ -2327,7 +2333,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1 sm:col-span-2">
                           <Label>ขนาดเหล็ก</Label>
                           <MasterSelect
-                            items={withFb(optsRebarMat, materialOptions)}
+                            items={optsRebarMat}
                             value={form.stepNoseMatId}
                             onChange={(id) => set("stepNoseMatId", id)}
                             placeholder="-- เหล็ก --"
@@ -2413,7 +2419,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1 sm:col-span-2">
                           <Label>ขนาดเหล็ก</Label>
                           <MasterSelect
-                            items={withFb(optsRebarMat, materialOptions)}
+                            items={optsRebarMat}
                             value={form.stepRiserBarMatId}
                             onChange={(id) => set("stepRiserBarMatId", id)}
                             placeholder="-- เหล็ก --"
@@ -2484,7 +2490,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1 sm:col-span-2">
                           <Label>ขนาดเหล็ก</Label>
                           <MasterSelect
-                            items={withFb(optsRebarMat, materialOptions)}
+                            items={optsRebarMat}
                             value={form.stepL3SMatId}
                             onChange={(id) => set("stepL3SMatId", id)}
                             placeholder="-- เหล็ก --"
@@ -2585,7 +2591,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1 sm:col-span-2">
                           <Label>ขนาดเหล็ก</Label>
                           <MasterSelect
-                            items={withFb(optsRebarMat, materialOptions)}
+                            items={optsRebarMat}
                             value={form.stepL3LMatId}
                             onChange={(id) => set("stepL3LMatId", id)}
                             placeholder="-- เหล็ก --"
@@ -2654,7 +2660,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                     <div className="space-y-1">
                       <Label>ค่าแรงผูกเหล็กขั้น</Label>
                       <MasterSelect
-                        items={withFb(optsRebarLab, laborOptions)}
+                        items={optsRebarLab}
                         value={form.stepRebarLabId}
                         onChange={(id) => set("stepRebarLabId", id)}
                         placeholder="-- ค่าแรงเหล็ก --"
@@ -2696,7 +2702,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>คอนกรีต (วัสดุ)</Label>
                           <MasterSelect
-                            items={withFb(optsConcreteMat, materialOptions)}
+                            items={optsConcreteMat}
                             value={form.softConcreteMatId}
                             onChange={(id) => set("softConcreteMatId", id)}
                             placeholder="-- คอนกรีต --"
@@ -2705,7 +2711,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>คอนกรีต (ค่าแรง)</Label>
                           <MasterSelect
-                            items={withFb(optsConcreteLab, laborOptions)}
+                            items={optsConcreteLab}
                             value={form.softConcreteLabId}
                             onChange={(id) => set("softConcreteLabId", id)}
                             placeholder="-- ค่าแรง --"
@@ -2714,7 +2720,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>ไม้แบบท้อง (วัสดุ)</Label>
                           <MasterSelect
-                            items={withFb(optsFormMat, materialOptions)}
+                            items={optsFormMat}
                             value={form.softFormMatId}
                             onChange={(id) => set("softFormMatId", id)}
                             placeholder="-- ไม้แบบ --"
@@ -2723,7 +2729,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>ไม้แบบท้อง (ค่าแรง)</Label>
                           <MasterSelect
-                            items={withFb(optsFormLab, laborOptions)}
+                            items={optsFormLab}
                             value={form.softFormLabId}
                             onChange={(id) => set("softFormLabId", id)}
                             placeholder="-- ค่าแรง --"
@@ -2732,7 +2738,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1">
                           <Label>ไม้ค้ำยัน (วัสดุ)</Label>
                           <MasterSelect
-                            items={withFb(optsFormMat, materialOptions)}
+                            items={optsFormMat}
                             value={form.softPropMatId}
                             onChange={(id) => set("softPropMatId", id)}
                             placeholder="-- ค้ำยัน --"
@@ -2751,7 +2757,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1 sm:col-span-2">
                           <Label>ขนาดเหล็ก</Label>
                           <MasterSelect
-                            items={withFb(optsRebarMat, materialOptions)}
+                            items={optsRebarMat}
                             value={form.softBarWMatId}
                             onChange={(id) => set("softBarWMatId", id)}
                             placeholder="-- เหล็ก --"
@@ -2827,7 +2833,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                         <div className="space-y-1 sm:col-span-2">
                           <Label>ขนาดเหล็ก</Label>
                           <MasterSelect
-                            items={withFb(optsRebarMat, materialOptions)}
+                            items={optsRebarMat}
                             value={form.softBarLMatId}
                             onChange={(id) => set("softBarLMatId", id)}
                             placeholder="-- เหล็ก --"
@@ -2909,7 +2915,7 @@ land_bar_l_bar_len: f.landBarLBarLen,
                     <div className="space-y-1">
                       <Label>ค่าแรงผูกเหล็กท้อง</Label>
                       <MasterSelect
-                        items={withFb(optsRebarLab, laborOptions)}
+                        items={optsRebarLab}
                         value={form.softRebarLabId}
                         onChange={(id) => set("softRebarLabId", id)}
                         placeholder="-- ค่าแรงเหล็ก --"
