@@ -36,6 +36,7 @@ import {
   GROUP_LABEL as ELECTRICAL_GROUP_LABEL,
   type ElectricalProjectState,
 } from "../electrical/electrical-types";
+import { loadUserFeatures, canUse } from "@/lib/features";
 
 type ItemRow = {
   item_code: string | null;
@@ -2179,15 +2180,32 @@ export default function BoqClient({ projectId }: { projectId: string }) {
     return parts.join("\n");
   };
 
-  const handleExportExcel = () => {
-    if (rows.length === 0) {
-      alert("ยังไม่มีรายการ BOQ");
-      return;
-    }
+ const handleExportExcel = async () => {
+  if (rows.length === 0) {
+    alert("ยังไม่มีรายการ BOQ");
+    return;
+  }
 
-    const sheets: { name: string; body: string }[] = [
-      { name: "สรุปรวม", body: buildSummarySheetXml() },
-    ];
+  // --- เช็คสิทธิ์แพ็กเกจ ---
+  const supabase = createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    alert("กรุณาเข้าสู่ระบบใหม่");
+    return;
+  }
+
+  const { features } = await loadUserFeatures(user.id);
+  if (!canUse(features, "boq_export_excel")) {
+    alert("แพ็กเกจนี้ยังไม่รวม Export Excel — กรุณาอัปเกรด");
+    return;
+  }
+  // --- จบเช็คสิทธิ์ ---
+
+  const sheets: { name: string; body: string }[] = [
+    { name: "สรุปรวม", body: buildSummarySheetXml() },
+  ];
 
     const majorSheets: { key: string; name: string }[] = [
       { key: "structure", name: "งานโครงสร้าง" },

@@ -6,6 +6,11 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  loadUserFeatures,
+  canCreateProject,
+  bumpProjectCreateCount,
+} from "@/lib/features";
 
 type Profile = {
   id: string;
@@ -140,38 +145,47 @@ export default function HomePage() {
     };
   }, [user?.id]);
 
-  const handleCreateProject = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
+ const handleCreateProject = async (e: React.FormEvent) => {
+  e.preventDefault();
+  if (!user) return;
 
-    setFormLoading(true);
-    const supabase = createClient();
+  setFormLoading(true);
+  const supabase = createClient();
 
-    const { data, error } = await supabase
-      .from("projects")
-      .insert({
-        user_id: user.id,
-        name: form.name,
-        client_name: form.client_name || null,
-        location: form.location || null,
-        description: form.description || null,
-      })
-      .select()
-      .single();
-
-    if (error) {
-      alert("สร้างโปรเจกต์ไม่สำเร็จ: " + error.message);
-    } else {
-      setForm({ name: "", client_name: "", location: "", description: "" });
-      setShowForm(false);
-      await loadProjects(user.id);
-      if (data) {
-        router.push(`/projects/${data.id}`);
-      }
-    }
-
+  const { features } = await loadUserFeatures(user.id);
+  const gate = await canCreateProject(user.id, features);
+  if (!gate.ok) {
+    alert(gate.message);
     setFormLoading(false);
-  };
+    return;
+  }
+
+  const { data, error } = await supabase
+    .from("projects")
+    .insert({
+      user_id: user.id,
+      name: form.name,
+      client_name: form.client_name || null,
+      location: form.location || null,
+      description: form.description || null,
+    })
+    .select()
+    .single();
+
+  if (error) {
+    alert("สร้างโปรเจกต์ไม่สำเร็จ: " + error.message);
+  } else {
+    await bumpProjectCreateCount(user.id);
+    setForm({ name: "", client_name: "", location: "", description: "" });
+    setShowForm(false);
+    await loadProjects(user.id);
+    if (data) {
+      router.push(`/projects/${data.id}`);
+    }
+  }
+
+  setFormLoading(false);
+};
 
   const handleDeleteProject = async (id: string, name: string) => {
     if (!confirm(`ต้องการลบโปรเจกต์ "${name}" จริงหรือไม่?`)) return;
