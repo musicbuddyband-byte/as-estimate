@@ -313,20 +313,7 @@ export default function HomePage() {
                 แอดมิน
               </Button>
             )}
-
-                        <Button
-              variant="outline"
-              size="sm"
-              className="border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white"
-              onClick={() => {
-                const sales =
-                  process.env.NEXT_PUBLIC_SALES_URL ||
-                  "https://scc-web-one.vercel.app";
-                window.location.href = `${sales.replace(/\/$/, "")}/account`;
-              }}
-            >
-              โปรไฟล์ของฉัน
-            </Button>
+                  
             <Button
               variant="outline"
               size="sm"

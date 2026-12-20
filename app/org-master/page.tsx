@@ -403,6 +403,7 @@ export default function OrgMasterPage() {
   }
 
   const handleFile = async (file: File) => {
+    if (!(await assertFeature("material_csv_import", "นำเข้า CSV"))) return;
     if (!orgId) return alert("เลือกบริษัทก่อน");
     if (/\.xlsx?$/i.test(file.name)) {
       alert("บันทึกจาก Excel เป็น CSV UTF-8 ก่อน แล้วค่อยนำเข้า");
@@ -446,6 +447,8 @@ export default function OrgMasterPage() {
   };
 
   const handleFromPlatform = async () => {
+    if (!(await assertFeature("material_from_central", "นำเข้าจากคลังกลาง")))
+      return;
     if (!orgId) return;
     if (!confirm("นำเข้าจากคลังกลางเฉพาะรหัสที่บริษัทยังไม่มี?")) return;
     setImporting(true);
@@ -459,6 +462,8 @@ export default function OrgMasterPage() {
   };
 
   const downloadTemplateXlsx = async () => {
+    if (!(await assertFeature("material_excel_template", "แม่แบบ Excel")))
+      return;
     for (const url of [
       "/templates/scc-org-master-template.xlsx",
       "/api/templates/org-master",
@@ -485,7 +490,8 @@ export default function OrgMasterPage() {
     );
   };
 
-  const downloadTemplateCsv = () => {
+  const downloadTemplateCsv = async () => {
+    if (!(await assertFeature("material_csv_template", "แม่แบบ CSV"))) return;
     const csv =
       "code,name,category,sub_category,item_type,unit,unit_price,default_waste,short_name,unit_weight\n" +
       "S-D-a1-002,คอนกรีตผสมเสร็จ 240 KSC,โครงสร้าง,คอนกรีต,material,ลบ.ม.,2400,1.05,,\n" +
