@@ -2,25 +2,24 @@ import { NextResponse } from "next/server";
 import { readFile, readdir } from "fs/promises";
 import path from "path";
 
-export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
-
 /** GET /api/templates/org-master */
 export async function GET() {
   try {
     const cwd = process.cwd();
+    // path ตายตัว ลดปัญหา turbopack trace ทั้งโปรเจกต์
+    const templatesDir = path.join(cwd, "public", "templates");
+    const publicDir = path.join(cwd, "public");
 
     const candidates = [
-      path.join(cwd, "public", "templates", "scc-org-master-template.xlsx"),
-      path.join(cwd, "public", "scc-org-master-template.xlsx"),
-      path.join(cwd, "public", "templates", "scc-org-master-template.XLSX"),
+      path.join(templatesDir, "scc-org-master-template.xlsx"),
+      path.join(publicDir, "scc-org-master-template.xlsx"),
     ];
 
     const tried: { path: string; ok: boolean; error?: string }[] = [];
 
     for (const filePath of candidates) {
       try {
-        const buf = await readFile(filePath);
+        const buf = await readFile(/* turbopackIgnore: true */ filePath);
         if (buf.byteLength < 50) {
           tried.push({ path: filePath, ok: false, error: "file too small" });
           continue;
@@ -44,15 +43,9 @@ export async function GET() {
       }
     }
 
-    let publicList: string[] = [];
     let templatesList: string[] = [];
     try {
-      publicList = await readdir(path.join(cwd, "public"));
-    } catch {
-      publicList = ["(อ่าน public ไม่ได้)"];
-    }
-    try {
-      templatesList = await readdir(path.join(cwd, "public", "templates"));
+      templatesList = await readdir(/* turbopackIgnore: true */ templatesDir);
     } catch {
       templatesList = ["(ไม่มีหรืออ่าน templates ไม่ได้)"];
     }
@@ -60,11 +53,9 @@ export async function GET() {
     return NextResponse.json(
       {
         error: "template_not_found",
-        cwd,
         tried,
-        public_folder: publicList,
         templates_folder: templatesList,
-        hint: "วางไฟล์ที่ public/templates/scc-org-master-template.xlsx (ชื่อตัวพิมพ์เล็ก)",
+        hint: "วางไฟล์ที่ public/templates/scc-org-master-template.xlsx",
       },
       { status: 404 }
     );
