@@ -456,6 +456,30 @@ export default function AppSidebar({ projectId, projectName }: Props) {
             >
               · จุดไฟ · ท่อร้อยสาย · สาย
             </button>
+
+            <button
+              type="button"
+              className={linkClass(`/projects/${projectId}/finance`)}
+              onClick={() => go(`/projects/${projectId}/finance`)}
+            >
+              งานการเงิน
+            </button>
+
+            <button
+              type="button"
+              className={linkClass(`/projects/${projectId}/progress`)}
+              onClick={() => go(`/projects/${projectId}/progress`)}
+            >
+              หน้างาน
+            </button>
+
+            <button
+              type="button"
+              className={linkClass(`/projects/${projectId}/site`)}
+              onClick={() => go(`/projects/${projectId}/site`)}
+            >
+              ควบคุมหน้างาน
+            </button>
           </>
         ) : null}
 

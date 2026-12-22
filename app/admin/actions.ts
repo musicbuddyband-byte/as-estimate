@@ -538,3 +538,202 @@ export async function listOrganizationsForUser(formData: {
   unique.sort((a, b) => a.name.localeCompare(b.name, "th"));
   return { success: true as const, message: "ok", data: unique };
 }
+/* ========== Master คลังกลาง (platform) — นำเข้า CSV ========== */
+
+export type PlatformItemInput = {
+  code?: string;
+  name: string;
+  category: string;
+  sub_category?: string | null;
+  item_type: "material" | "labor" | string;
+  unit: string;
+  unit_price?: number;
+  short_name?: string | null;
+  unit_weight?: number | null;
+  default_waste?: number | null;
+  standard_length?: number | null;
+  is_active?: boolean;
+};
+
+/**
+ * นำเข้าคลังกลาง (scope = platform)
+ * - ข้ามเมื่อมี code เดียวกันแล้ว
+ * - ข้ามเมื่อมี name + item_type เดียวกันแล้ว (กันซ้ำชื่อ)
+ * - updateExisting = true → อัปเดตแถวที่ code ตรง
+ */
+export async function importPlatformItems(formData: {
+  items: PlatformItemInput[];
+  updateExisting?: boolean;
+  created_by?: string;
+}) {
+  if (!formData.items?.length) {
+    return {
+      success: false,
+      message: "ไม่มีรายการให้นำเข้า",
+      inserted: 0,
+      updated: 0,
+      skipped: 0,
+    };
+  }
+
+  const supabaseAdmin = createAdminClient();
+
+  const { data: existing, error: existErr } = await supabaseAdmin
+    .from("master_items")
+    .select("id, code, name, item_type")
+    .eq("scope", "platform");
+
+  if (existErr) {
+    return {
+      success: false,
+      message: existErr.message,
+      inserted: 0,
+      updated: 0,
+      skipped: 0,
+    };
+  }
+
+  const byCode = new Map(
+    (existing || []).map((r) => [
+      String(r.code || "").trim().toUpperCase(),
+      r.id as string,
+    ])
+  );
+
+  const byNameKey = new Map(
+    (existing || []).map((r) => [
+      `${String(r.name || "")
+        .trim()
+        .toLowerCase()}|${String(r.item_type || "")
+        .trim()
+        .toLowerCase()}`,
+      r.id as string,
+    ])
+  );
+
+  let inserted = 0;
+  let updated = 0;
+  let skipped = 0;
+  const errors: string[] = [];
+  let autoSeq = 1;
+
+  for (const raw of formData.items) {
+    let code = String(raw.code || "").trim();
+    const name = String(raw.name || "").trim();
+    const category = String(raw.category || "").trim() || "ทั่วไป";
+    let item_type = String(raw.item_type || "material").trim().toLowerCase();
+    const unit = String(raw.unit || "").trim() || "หน่วย";
+
+    if (item_type === "วัสดุ") item_type = "material";
+    if (item_type === "แรง" || item_type === "ค่าแรง") item_type = "labor";
+
+    if (
+      !name ||
+      name === "name" ||
+      name.includes("ชื่อรายการ") ||
+      name === "ชื่อ"
+    ) {
+      skipped += 1;
+      continue;
+    }
+
+    if (item_type !== "material" && item_type !== "labor") {
+      skipped += 1;
+      errors.push(`${name}: item_type ต้องเป็น material หรือ labor`);
+      continue;
+    }
+
+    if (!code || code === "code" || code.includes("รหัส")) {
+      const prefix = item_type === "labor" ? "L" : "M";
+      do {
+        code = `${prefix}-PLAT-${String(autoSeq).padStart(3, "0")}`;
+        autoSeq += 1;
+      } while (byCode.has(code.toUpperCase()));
+    }
+
+    const unit_price = Number(raw.unit_price ?? 0) || 0;
+    const key = code.toUpperCase();
+    const nameKey = `${name.toLowerCase()}|${item_type}`;
+    const existingId = byCode.get(key);
+
+    // มี code หรือชื่อซ้ำแล้ว
+    if (existingId || byNameKey.has(nameKey)) {
+      if (existingId && formData.updateExisting) {
+        const { error } = await supabaseAdmin
+          .from("master_items")
+          .update({
+            name,
+            category,
+            sub_category: raw.sub_category || null,
+            item_type,
+            unit,
+            unit_price,
+            short_name: raw.short_name || null,
+            unit_weight: raw.unit_weight ?? null,
+            default_waste: raw.default_waste ?? null,
+            standard_length: raw.standard_length ?? null,
+            is_active: raw.is_active !== false,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existingId)
+          .eq("scope", "platform");
+
+        if (error) {
+          errors.push(`${code}: ${error.message}`);
+          skipped += 1;
+        } else {
+          updated += 1;
+          byNameKey.set(nameKey, existingId);
+        }
+      } else {
+        skipped += 1;
+      }
+      continue;
+    }
+
+    const { data: insertedRow, error } = await supabaseAdmin
+      .from("master_items")
+      .insert({
+        code,
+        name,
+        category,
+        sub_category: raw.sub_category || null,
+        item_type,
+        unit,
+        unit_price,
+        short_name: raw.short_name || null,
+        unit_weight: raw.unit_weight ?? null,
+        default_waste: raw.default_waste ?? null,
+        standard_length: raw.standard_length ?? null,
+        is_active: raw.is_active !== false,
+        scope: "platform",
+        organization_id: null,
+        created_by: formData.created_by || null,
+        updated_at: new Date().toISOString(),
+      })
+      .select("id, code")
+      .single();
+
+    if (error) {
+      errors.push(`${code}: ${error.message}`);
+      skipped += 1;
+    } else {
+      inserted += 1;
+      if (insertedRow?.code) {
+        byCode.set(String(insertedRow.code).toUpperCase(), insertedRow.id);
+      }
+      byNameKey.set(nameKey, insertedRow.id);
+    }
+  }
+
+  return {
+    success: errors.length === 0,
+    message: `นำเข้าคลังกลาง: เพิ่ม ${inserted} · อัปเดต ${updated} · ข้าม ${skipped}${
+      errors.length ? ` · ข้อผิดพลาด ${errors.length}` : ""
+    }`,
+    inserted,
+    updated,
+    skipped,
+    errors: errors.slice(0, 20),
+  };
+}

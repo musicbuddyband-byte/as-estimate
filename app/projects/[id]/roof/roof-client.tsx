@@ -662,19 +662,27 @@ export default function RoofClient({ projectId }: { projectId: string }) {
 
         const { data: project } = await supabase
           .from("projects")
-          .select("name")
+          .select("name, organization_id")
           .eq("id", projectId)
           .single();
         if (project?.name) setProjectName(project.name);
 
-        const { data: master } = await supabase
-          .from("master_items")
-          .select(
-            "id, code, name, short_name, unit, item_type, category, sub_category, unit_price, default_waste, cover_per_m2, cover_per_m, cover_length_m, standard_length, unit_weight"
-          )
-          .eq("is_active", true)
-          .order("name");
-        setMasterItems((master as MasterItem[]) || []);
+        const orgId = project?.organization_id as string | null | undefined;
+
+        let master: MasterItem[] = [];
+        if (orgId) {
+          const { data } = await supabase
+            .from("master_items")
+            .select(
+              "id, code, name, short_name, unit, item_type, category, sub_category, unit_price, default_waste, cover_per_m2, cover_per_m, cover_length_m, standard_length, unit_weight"
+            )
+            .eq("is_active", true)
+            .eq("scope", "org")
+            .eq("organization_id", orgId)
+            .order("name");
+          master = (data as MasterItem[]) || [];
+        }
+        setMasterItems(master);
 
         await loadModulesFromDb(supabase);
       } catch (e) {

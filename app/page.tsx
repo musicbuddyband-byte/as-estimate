@@ -145,47 +145,99 @@ export default function HomePage() {
     };
   }, [user?.id]);
 
- const handleCreateProject = async (e: React.FormEvent) => {
-  e.preventDefault();
-  if (!user) return;
+   const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
 
-  setFormLoading(true);
-  const supabase = createClient();
+    setFormLoading(true);
+    const supabase = createClient();
 
-  const { features } = await loadUserFeatures(user.id);
-  const gate = await canCreateProject(user.id, features);
-  if (!gate.ok) {
-    alert(gate.message);
-    setFormLoading(false);
-    return;
-  }
+    try {
+      const { features } = await loadUserFeatures(user.id);
+      const gate = await canCreateProject(user.id, features);
+      if (!gate.ok) {
+        alert(gate.message);
+        return;
+      }
 
-  const { data, error } = await supabase
-    .from("projects")
-    .insert({
-      user_id: user.id,
-      name: form.name,
-      client_name: form.client_name || null,
-      location: form.location || null,
-      description: form.description || null,
-    })
-    .select()
-    .single();
+      const { data: memberships, error: memErr } = await supabase
+        .from("organization_members")
+        .select("organization_id, role, created_at")
+        .eq("user_id", user.id);
 
-  if (error) {
-    alert("สร้างโปรเจกต์ไม่สำเร็จ: " + error.message);
-  } else {
-    await bumpProjectCreateCount(user.id);
-    setForm({ name: "", client_name: "", location: "", description: "" });
-    setShowForm(false);
-    await loadProjects(user.id);
-    if (data) {
-      router.push(`/projects/${data.id}`);
+      console.log("memberships", memberships, memErr);
+
+      if (memErr) {
+        alert("โหลดข้อมูลบริษัทไม่สำเร็จ: " + memErr.message);
+        return;
+      }
+      if (!memberships?.length) {
+        alert("บัญชียังไม่ถูกผูกกับบริษัท — ติดต่อแอดมินก่อนสร้างโปรเจกต์");
+        return;
+      }
+
+      const rank = (role: string) => {
+        const r = (role || "").toLowerCase();
+        if (r === "owner") return 0;
+        if (r === "admin") return 1;
+        return 2;
+      };
+
+      const sorted = [...memberships].sort((a, b) => {
+        const d = rank(String(a.role)) - rank(String(b.role));
+        if (d !== 0) return d;
+        return (
+          new Date(String(a.created_at || 0)).getTime() -
+          new Date(String(b.created_at || 0)).getTime()
+        );
+      });
+
+      const organizationId = sorted[0]?.organization_id as string | undefined;
+      console.log("organizationId to insert", organizationId);
+
+      if (!organizationId) {
+        alert("ไม่พบรหัสบริษัทของบัญชีนี้");
+        return;
+      }
+
+      const payload = {
+        user_id: user.id,
+        organization_id: organizationId,
+        name: form.name.trim(),
+        client_name: form.client_name || null,
+        location: form.location || null,
+        description: form.description || null,
+      };
+      console.log("insert payload", payload);
+
+      const { data, error } = await supabase
+        .from("projects")
+        .insert(payload)
+        .select("id, organization_id, name")
+        .single();
+
+      console.log("insert result", data, error);
+
+      if (error) {
+        alert("สร้างโปรเจกต์ไม่สำเร็จ: " + error.message);
+        return;
+      }
+
+      if (!data?.organization_id) {
+        alert(
+          "สร้างแล้วแต่ organization_id ว่าง — น่าจะถูก RLS/trigger บล็อกการเขียนคอลัมน์นี้"
+        );
+      }
+
+      await bumpProjectCreateCount(user.id);
+      setForm({ name: "", client_name: "", location: "", description: "" });
+      setShowForm(false);
+      await loadProjects(user.id);
+      if (data?.id) router.push(`/projects/${data.id}`);
+    } finally {
+      setFormLoading(false);
     }
-  }
-
-  setFormLoading(false);
-};
+  };
 
   const handleDeleteProject = async (id: string, name: string) => {
     if (!confirm(`ต้องการลบโปรเจกต์ "${name}" จริงหรือไม่?`)) return;

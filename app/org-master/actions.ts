@@ -129,13 +129,24 @@ export async function importOrgItems(formData: {
 
   const { data: existing } = await supabaseAdmin
     .from("master_items")
-    .select("id, code")
+    .select("id, code, name, item_type")
     .eq("scope", "org")
     .eq("organization_id", organizationId);
 
   const byCode = new Map(
     (existing || []).map((r) => [
       String(r.code).trim().toUpperCase(),
+      r.id as string,
+    ])
+  );
+
+  const byNameKey = new Map(
+    (existing || []).map((r) => [
+      `${String(r.name || "")
+        .trim()
+        .toLowerCase()}|${String(r.item_type || "")
+        .trim()
+        .toLowerCase()}`,
       r.id as string,
     ])
   );
@@ -181,35 +192,38 @@ export async function importOrgItems(formData: {
 
     const unit_price = Number(raw.unit_price ?? 0) || 0;
     const key = code.toUpperCase();
+    const nameKey = `${name.toLowerCase()}|${item_type}`;
     const existingId = byCode.get(key);
 
-    if (existingId) {
-      if (!formData.updateExisting) {
-        skipped += 1;
-        continue;
-      }
-      const { error } = await supabaseAdmin
-        .from("master_items")
-        .update({
-          name,
-          category,
-          sub_category: raw.sub_category || null,
-          item_type,
-          unit,
-          unit_price,
-          short_name: raw.short_name || null,
-          unit_weight: raw.unit_weight ?? null,
-          default_waste: raw.default_waste ?? 1,
-          standard_length: raw.standard_length ?? null,
-          is_active: raw.is_active !== false,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", existingId);
-      if (error) {
-        errors.push(`${code}: ${error.message}`);
-        skipped += 1;
+    if (existingId || byNameKey.has(nameKey)) {
+      if (existingId && formData.updateExisting) {
+        // อัปเดตตาม code เดิม (ถ้าเปิด updateExisting)
+        const { error } = await supabaseAdmin
+          .from("master_items")
+          .update({
+            name,
+            category,
+            sub_category: raw.sub_category || null,
+            item_type,
+            unit,
+            unit_price,
+            short_name: raw.short_name || null,
+            unit_weight: raw.unit_weight ?? null,
+            default_waste: raw.default_waste ?? null,
+            standard_length: raw.standard_length ?? null,
+            is_active: raw.is_active !== false,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existingId)
+          .eq("scope", "org");
+        if (error) {
+          errors.push(`${code}: ${error.message}`);
+          skipped += 1;
+        } else {
+          updated += 1;
+        }
       } else {
-        updated += 1;
+        skipped += 1;
       }
       continue;
     }
@@ -244,6 +258,7 @@ export async function importOrgItems(formData: {
       if (insertedRow?.code) {
         byCode.set(String(insertedRow.code).toUpperCase(), insertedRow.id);
       }
+      byNameKey.set(nameKey, insertedRow.id);
     }
   }
 

@@ -553,34 +553,46 @@ export default function ColumnClient({ projectId }: { projectId: string }) {
   setElements(data || []);
 };
 
-useEffect(() => {
-  const init = async () => {
-    const supabase = createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      router.push("/login");
-      return;
-    }
-    const { data: project } = await supabase
-      .from("projects")
-      .select("name")
-      .eq("id", projectId)
-      .single();
-    setProjectName(project?.name || "");
+  useEffect(() => {
+    const init = async () => {
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) {
+        router.push("/login");
+        return;
+      }
 
-    const { data: master } = await supabase
-      .from("master_items")
-      .select(
-  "id, code, name, short_name, unit, item_type, category, sub_category, unit_price, unit_weight, default_waste, standard_length"
-)
-      .eq("is_active", true)
-      .order("name");
-    setItems(master || []);
-    await loadElements();
-    setLoading(false);
-  };
-  init();
-}, [projectId]);
+      const { data: project } = await supabase
+        .from("projects")
+        .select("name, organization_id")
+        .eq("id", projectId)
+        .single();
+
+      setProjectName(project?.name || "");
+      const orgId = project?.organization_id as string | null | undefined;
+
+      let master: typeof items extends (infer T)[] ? T[] : any[] = [];
+      if (orgId) {
+        const { data } = await supabase
+          .from("master_items")
+          .select(
+            "id, code, name, short_name, unit, item_type, category, sub_category, unit_price, unit_weight, default_waste, standard_length"
+          )
+          .eq("is_active", true)
+          .eq("scope", "org")
+          .eq("organization_id", orgId)
+          .order("name");
+        master = data || [];
+      }
+
+      setItems(master);
+      await loadElements();
+      setLoading(false);
+    };
+    init();
+  }, [projectId]);
 
   /** วัสดุ: material หรือไม่ระบุประเภท · ค่าแรง: labor เท่านั้น
    *  (คลังบริษัทบางรายการ item_type ว่าง — ต้องไม่ตัดทิ้ง)

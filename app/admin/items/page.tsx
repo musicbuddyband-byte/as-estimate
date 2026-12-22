@@ -7,7 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-
+import {
+  importPlatformItems,
+  type PlatformItemInput,
+} from "@/app/admin/actions"
 type MasterItem = {
   id: string;
   code: string;
@@ -89,6 +92,93 @@ const emptyForm = {
   default_waste: "1.00",
   standard_length: "",
 };
+
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  const s = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    const next = s[i + 1];
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') inQuotes = false;
+      else cell += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ",") {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && next === "\n") i++;
+      row.push(cell.trim());
+      cell = "";
+      if (row.some((c) => c !== "")) rows.push(row);
+      row = [];
+    } else cell += ch;
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c !== "")) rows.push(row);
+  return rows;
+}
+
+function rowsToItems(rows: string[][]): PlatformItemInput[] {
+  if (!rows.length) return [];
+  let headerIdx = 0;
+  for (let i = 0; i < Math.min(5, rows.length); i++) {
+    const j = rows[i].map((c) => c.toLowerCase()).join("|");
+    if (j.includes("code") || j.includes("name") || j.includes("รหัส")) {
+      headerIdx = i;
+      break;
+    }
+  }
+  const header = rows[headerIdx].map((h) => h.toLowerCase().trim());
+  const idx = (names: string[]) =>
+    header.findIndex((h) => names.some((n) => h === n || h.includes(n)));
+  const iCode = idx(["code", "รหัส"]);
+  const iCodeAuto = idx(["code_auto", "รหัสแนะนำ"]);
+  const iName = idx(["name", "ชื่อ"]);
+  const iCat = idx(["category", "หมวด"]);
+  const iSub = idx(["sub_category", "หมวดย่อย"]);
+  const iType = idx(["item_type", "type", "ชนิด", "ประเภท"]);
+  const iUnit = idx(["unit", "หน่วย"]);
+  const iPrice = idx(["unit_price", "price", "ราคา"]);
+  const iWaste = idx(["default_waste", "waste", "เผื่อ"]);
+  const iShort = idx(["short_name", "ชื่อย่อ"]);
+  const iWeight = idx(["unit_weight", "น้ำหนัก"]);
+  if (iName < 0 && iCode < 0) return [];
+  const items: PlatformItemInput[] = [];
+  for (let r = headerIdx + 1; r < rows.length; r++) {
+    const cols = rows[r];
+    let code = iCode >= 0 ? cols[iCode] || "" : "";
+    if (!code && iCodeAuto >= 0) code = cols[iCodeAuto] || "";
+    const name = iName >= 0 ? cols[iName] || "" : "";
+    if (!name || name.includes("ชื่อรายการ")) continue;
+    let item_type = (iType >= 0 ? cols[iType] : "material") || "material";
+    item_type = item_type.toLowerCase();
+    if (item_type.includes("labor") || item_type.includes("แรง"))
+      item_type = "labor";
+    else item_type = "material";
+    items.push({
+      code: code && !code.includes("รหัส") ? code : "",
+      name,
+      category: (iCat >= 0 ? cols[iCat] : "") || "ทั่วไป",
+      sub_category: iSub >= 0 ? cols[iSub] || null : null,
+      item_type,
+      unit: (iUnit >= 0 ? cols[iUnit] : "") || "หน่วย",
+      unit_price:
+        iPrice >= 0 ? Number(String(cols[iPrice]).replace(/,/g, "")) || 0 : 0,
+      default_waste: iWaste >= 0 ? Number(cols[iWaste]) || 1 : 1,
+      short_name: iShort >= 0 ? cols[iShort] || null : null,
+      unit_weight: iWeight >= 0 ? Number(cols[iWeight]) || null : null,
+      is_active: true,
+    });
+  }
+  return items;
+}
 
 export default function MasterItemsPage() {
   const router = useRouter();
@@ -187,6 +277,33 @@ export default function MasterItemsPage() {
   );
   setSelectedIds([]);
 };
+
+  const handleImportCsv = async (file: File) => {
+    if (!file.name.toLowerCase().endsWith(".csv")) {
+      alert("บันทึกจาก Excel เป็น CSV UTF-8 ก่อน แล้วค่อยนำเข้า");
+      return;
+    }
+    const text = await file.text();
+    const parsed = rowsToItems(parseCsv(text));
+    if (!parsed.length) {
+      alert("ไม่พบรายการในไฟล์");
+      return;
+    }
+    if (
+      !confirm(
+        `พบ ${parsed.length} รายการ นำเข้าคลังกลาง?\n(รหัสหรือชื่อซ้ำจะข้าม)`
+      )
+    ) {
+      return;
+    }
+    const res = await importPlatformItems({
+      items: parsed,
+      updateExisting: false,
+    });
+    alert(res.message);
+    if (res.errors?.length) console.warn(res.errors);
+    await loadItems(); // ชื่อฟังก์ชันโหลดรายการเดิมของคุณ
+  };
 
   const generateCode = async () => {
     const type = form.is_material ? "material" : "labor";
@@ -579,8 +696,25 @@ export default function MasterItemsPage() {
             >
               ← กลับ
             </Button>
+
+            <label className="cursor-pointer">
+  <span className="inline-flex h-9 items-center rounded-md border px-3 text-sm hover:bg-slate-50">
+    นำเข้า CSV
+  </span>
+  <input
+    type="file"
+    accept=".csv,text/csv"
+    className="hidden"
+    onChange={(e) => {
+      const f = e.target.files?.[0];
+      if (f) void handleImportCsv(f);
+      e.target.value = "";
+    }}
+  />
+</label>
           </div>
         </div>
+        
       </header>
 
       <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">

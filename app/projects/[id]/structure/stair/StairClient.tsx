@@ -397,7 +397,7 @@ export function StairClient({ projectId }: { projectId: string }) {
     mergePreferred(filterMaster(masterItems, "labor", ["เหล็กเส้น"]), allLab)
   );
 
-  useEffect(() => {
+   useEffect(() => {
     let cancelled = false;
     (async () => {
       const supabase = createClient();
@@ -409,25 +409,38 @@ export function StairClient({ projectId }: { projectId: string }) {
         return;
       }
 
-      const [{ data: project }, matRes, listRes] = await Promise.all([
-        supabase.from("projects").select("name").eq("id", projectId).single(),
-        supabase
+      const { data: project } = await supabase
+        .from("projects")
+        .select("name, organization_id")
+        .eq("id", projectId)
+        .single();
+
+      if (cancelled) return;
+      setProjectName(project?.name || "");
+      const orgId = project?.organization_id as string | null | undefined;
+
+      let master: MasterOpt[] = [];
+      if (orgId) {
+        const matRes = await supabase
           .from("master_items")
           .select(
             "id, name, short_name, code, unit, unit_price, unit_weight, item_type, category, sub_category, default_waste"
           )
           .eq("is_active", true)
-          .order("name"),
-        supabase
-          .from("project_stair_inputs")
-          .select("id, name, floor_label, updated_at")
-          .eq("project_id", projectId)
-          .order("updated_at", { ascending: false }),
-      ]);
+          .eq("scope", "org")
+          .eq("organization_id", orgId)
+          .order("name");
+        master = (matRes.data as MasterOpt[]) || [];
+      }
+      setMasterItems(master);
+
+      const listRes = await supabase
+        .from("project_stair_inputs")
+        .select("id, name, floor_label, updated_at")
+        .eq("project_id", projectId)
+        .order("updated_at", { ascending: false });
 
       if (cancelled) return;
-      setProjectName(project?.name || "");
-      setMasterItems((matRes.data as MasterOpt[]) || []);
       setSavedList(listRes.data || []);
       setLoading(false);
     })();

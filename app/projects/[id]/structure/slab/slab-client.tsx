@@ -996,28 +996,45 @@ const stdFormwork = useMemo(
   
   const loadMaster = async () => {
     const supabase = createClient();
+
+    const { data: project } = await supabase
+      .from("projects")
+      .select("organization_id")
+      .eq("id", projectId)
+      .single();
+
+    const orgId = project?.organization_id as string | null | undefined;
+    if (!orgId) {
+      setMasterItems([]);
+      return;
+    }
+
     const { data } = await supabase
       .from("master_items")
       .select(
         "id, name, code, unit, unit_price, unit_weight, standard_length, item_type, is_active, category, sub_category, default_waste"
       )
       .eq("is_active", true)
+      .eq("scope", "org")
+      .eq("organization_id", orgId)
       .order("name");
+
     setMasterItems((data as MasterOpt[]) || []);
   };
 
+  // TODO เฟสถัดไป: org มาตรฐาน
   const loadStandards = async () => {
-  const supabase = createClient();
-  const { data } = await supabase
-    .from("master_standards")
-    .select(
-      "id, code, name, category, input_unit, material_unit_price, labor_unit_price, is_active"
-    )
-    .eq("is_active", true)
-    .order("name");
-  setStandards((data as StandardOpt[]) || []);
-};
-
+    const supabase = createClient();
+    const { data } = await supabase
+      .from("master_standards")
+      .select(
+        "id, code, name, category, input_unit, material_unit_price, labor_unit_price, is_active"
+      )
+      .eq("is_active", true)
+      .order("name");
+    setStandards((data as StandardOpt[]) || []);
+  };
+  
   const loadElements = async () => {
     const supabase = createClient();
     const { data, error } = await supabase

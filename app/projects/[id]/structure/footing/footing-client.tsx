@@ -395,14 +395,32 @@ export default function FootingClient({ projectId }: { projectId: string }) {
 
   const loadItems = async () => {
     const supabase = createClient();
+
+    const { data: project } = await supabase
+      .from("projects")
+      .select("organization_id")
+      .eq("id", projectId)
+      .single();
+
+    const orgId = project?.organization_id as string | null | undefined;
+    if (!orgId) {
+      setItems([]);
+      return;
+    }
+
     const { data } = await supabase
       .from("master_items")
-      .select("id, code, name, short_name, unit, item_type, category, sub_category, unit_price, unit_weight, default_waste, standard_length")
+      .select(
+        "id, code, name, short_name, unit, item_type, category, sub_category, unit_price, unit_weight, default_waste, standard_length"
+      )
       .eq("is_active", true)
+      .eq("scope", "org")
+      .eq("organization_id", orgId)
       .order("name");
+
     setItems(data || []);
   };
-
+  
   const loadElements = async () => {
     const supabase = createClient();
     const { data } = await supabase

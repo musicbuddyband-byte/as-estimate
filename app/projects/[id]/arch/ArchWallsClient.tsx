@@ -130,11 +130,25 @@ export default function ArchWallsClient({ projectId, basePath }: Props) {
       return;
     }
 
-    const { data: master } = await supabase
-      .from("master_items")
-      .select("id, code, name, unit, unit_price, item_type")
-      .eq("is_active", true);
-    setMasterItems((master as MasterItem[]) || []);
+    const { data: project } = await supabase
+      .from("projects")
+      .select("organization_id")
+      .eq("id", projectId)
+      .single();
+
+    const orgId = project?.organization_id as string | null | undefined;
+
+    let master: MasterItem[] = [];
+    if (orgId) {
+      const { data } = await supabase
+        .from("master_items")
+        .select("id, code, name, unit, unit_price, item_type")
+        .eq("is_active", true)
+        .eq("scope", "org")
+        .eq("organization_id", orgId);
+      master = (data as MasterItem[]) || [];
+    }
+    setMasterItems(master);
 
     const { data: openData, error: openErr } = await supabase
       .from("project_arch_openings")
