@@ -1,5 +1,9 @@
 "use client";
 
+import FeatureGate from "@/components/FeatureGate";
+import { createClient } from "@/lib/supabase";
+import { loadUserFeatures, assertFeature } from "@/lib/features";
+
 /**
  * วางที่: components/org/OrgOverviewClient.tsx
  * ภาพรวมบริษัท — ประชุมบอร์ด / วางแผนกลยุทธ์
@@ -42,7 +46,7 @@ function Bar({
   );
 }
 
-export default function OrgOverviewClient() {
+function OrgOverviewClientInner() {
   const [orgId, setOrgId] = useState<string | null>(null);
   const [orgName, setOrgName] = useState("");
   const [isAdmin, setIsAdmin] = useState(false);
@@ -118,7 +122,16 @@ export default function OrgOverviewClient() {
     return Math.max(1, ...data.projects.map((p) => Math.max(p.income, p.expense)));
   }, [data]);
 
-  const printReport = () => {
+  const printReport = async () => {
+    try {
+      const supabase = createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) {
+        const { features } = await loadUserFeatures(user.id);
+        if (!assertFeature(features, "org_overview", "พิมพ์ภาพรวมบริษัท")) return;
+      }
+    } catch {}
+
     if (!data) return;
     const w = window.open("", "_blank");
     if (!w) {
@@ -246,7 +259,7 @@ export default function OrgOverviewClient() {
             <div class="kpi">สำเร็จ<b>${pe.tasksDone || 0}</b></div>
             <div class="kpi">ดำเนินการ<b>${pe.tasksInProgress || 0}</b></div>
             <div class="kpi">ล่าช้า<b>${pe.tasksOverdue || 0}</b></div>
-            <div class="kpi">คิดงานเอง<b>${pe.taskLinks || 0}</b></div>
+            <div class="kpi">ลิงก์ To-do<b>${pe.taskLinks || 0}</b></div>
             ${
               isAdmin
                 ? `<div class="kpi">ค่าแรงช่วงนี้<b>฿${baht(pe.wageTotal)}</b></div>`
@@ -1341,7 +1354,7 @@ export default function OrgOverviewClient() {
                             </span>
                           )}
                           <span className="rounded-full border border-slate-600 bg-slate-800 px-2 py-0.5 text-slate-400">
-                            คิดงานเอง {pe.taskLinks}
+                            ลิงก์ To-do {pe.taskLinks}
                           </span>
                         </div>
 
@@ -1500,5 +1513,13 @@ export default function OrgOverviewClient() {
         </>
       )}
     </div>
+  );
+}
+
+export default function OrgOverviewClient(props: any) {
+  return (
+    <FeatureGate featureKey="org_overview" title="ไม่มีสิทธิ์เข้าหน้านี้">
+      <OrgOverviewClientInner {...props} />
+    </FeatureGate>
   );
 }

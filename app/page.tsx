@@ -14,6 +14,8 @@ import {
   loadUserFeatures,
   canCreateProject,
   bumpProjectCreateCount,
+  isFeatureAllowed,
+  type FeatureMap,
 } from "@/lib/features";
 import {
   fetchAccessibleProjects,
@@ -70,6 +72,20 @@ export default function HomePage() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
+  const [feat, setFeat] = useState<FeatureMap>({});
+  useEffect(() => {
+    (async () => {
+      try {
+        const supabase = createClient();
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) return;
+        const { features } = await loadUserFeatures(user.id);
+        setFeat(features);
+      } catch {}
+    })();
+  }, []);
+  const allowCreateProject = isFeatureAllowed(feat, "project_create");
+  const featOk = (key: string) => isFeatureAllowed(feat, key);
   const [expired, setExpired] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [formLoading, setFormLoading] = useState(false);
@@ -559,7 +575,7 @@ export default function HomePage() {
                 {
                   label: showForm ? "ปิดฟอร์ม" : "สร้างโปรเจกต์",
                   hint: "เพิ่มไซต์ใหม่",
-                  onClick: () => setShowForm(!showForm),
+                  onClick: () => { if (!allowCreateProject) { alert('แพ็กเกจยังไม่เปิด: สร้างโปรเจกต์'); return; } setShowForm(!showForm); },
                   tone: "from-sky-500/20 to-cyan-600/10 border-sky-500/25 hover:border-sky-400/40 text-sky-100",
                 },
               ].map((a) => (
@@ -567,7 +583,22 @@ export default function HomePage() {
                   key={a.label}
                   type="button"
                   onClick={() =>
-                    a.href ? router.push(a.href) : a.onClick?.()
+                    a.href
+                      ? (() => {
+                          const map: Record<string, string> = {
+                            "/org-overview": "org_overview",
+                            "/attendance": "attendance",
+                            "/my-tasks": "my_tasks",
+                            "/guide": "workflow_guide",
+                          };
+                          const k = map[a.href as string];
+                          if (k && !featOk(k)) {
+                            alert("แพ็กเกจยังไม่เปิดฟีเจอร์นี้");
+                            return;
+                          }
+                          router.push(a.href as string);
+                        })()
+                      : a.onClick?.()
                   }
                   className={`group rounded-2xl border bg-gradient-to-br p-3 text-left transition hover:-translate-y-0.5 hover:shadow-lg ${a.tone}`}
                 >
@@ -720,7 +751,7 @@ export default function HomePage() {
             {projects.length === 0 && (
               <Button
                 className="mt-4 rounded-full bg-sky-600 hover:bg-sky-500"
-                onClick={() => setShowForm(true)}
+                onClick={() => { if (!allowCreateProject) { alert('แพ็กเกจยังไม่เปิด: สร้างโปรเจกต์'); return; } setShowForm(true); }}
               >
                 + สร้างโปรเจกต์แรก
               </Button>

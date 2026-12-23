@@ -1,5 +1,7 @@
 "use client";
 
+import FeatureGate from "@/components/FeatureGate";
+
 /**
  * วางที่: components/org/OrgWageAdmin.tsx
  * ภาพรวมเข้างานทั้งบริษัท · กรองวันที่ · ส่งเงินเข้าโครงการทีละโปรเจกต์
@@ -12,7 +14,7 @@ import {
   todayYmd,
 } from "@/lib/site-crew";
 
-export default function OrgWageAdmin({
+function OrgWageAdminInner({
   organizationId,
   isAdmin,
 }: {
@@ -237,5 +239,14 @@ export default function OrgWageAdmin({
         </div>
       )}
     </div>
+  );
+}
+
+
+export default function OrgWageAdmin(props: any) {
+  return (
+    <FeatureGate featureKey="org_payroll" title="ไม่มีสิทธิ์จัดการส่วนนี้">
+      <OrgWageAdminInner {...props} />
+    </FeatureGate>
   );
 }

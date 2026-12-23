@@ -1,5 +1,7 @@
 "use client";
 
+import FeatureGate from "@/components/FeatureGate";
+
 /**
  * วางที่: components/attendance/AttendanceClient.tsx
  * หน้าเข้างานของพนักงาน — เห็นแค่ตัวเอง · หลายไซต์ · หลาย To-do
@@ -28,7 +30,7 @@ import { createAttendanceTodo } from "@/lib/site-progress";
 
 type TaskOpt = { id: string; project_id: string; title: string; status: string };
 
-export default function AttendanceClient({
+function AttendanceClientInner({
   initialQrToken,
 }: {
   initialQrToken?: string;
@@ -825,5 +827,13 @@ export function AdminQrButton({ projectId }: { projectId: string }) {
       )}
       {err && <div className="text-[10px] text-rose-300">{err}</div>}
     </div>
+  );
+}
+
+export default function AttendanceClient(props: any) {
+  return (
+    <FeatureGate featureKey="attendance" title="ไม่มีสิทธิ์เข้าหน้านี้">
+      <AttendanceClientInner {...props} />
+    </FeatureGate>
   );
 }

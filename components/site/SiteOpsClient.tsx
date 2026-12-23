@@ -35,7 +35,7 @@ import {
   type LeaveRequest,
   type LeaveType,
 } from "@/lib/site-crew";
-import { loadUserFeatures, canUse } from "@/lib/features";
+import { loadUserFeatures, canUse, assertFeature, isFeatureAllowed, type FeatureMap } from "@/lib/features";
 import {
   canUseSiteOps,
   FEATURE_SITE_OPS,
@@ -1547,7 +1547,16 @@ useEffect(() => {
    * พิมพ์ / PDF แบบเดียวกับรายงานวัน — ใช้ iframe ซ่อน (ไม่เปิดแท็บใหม่ ไม่เด้ง)
    * ใน dialog เลือก Save as PDF ได้
    */
-  const printDoc = (title: string, bodyHtml: string) => {
+  const printDoc = async (title: string, bodyHtml: string, featureKey: string = "site_ops") => {
+    const supabase = createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      alert("กรุณาเข้าสู่ระบบ");
+      return;
+    }
+    const { features } = await loadUserFeatures(user.id);
+    if (!assertFeature(features, featureKey, title)) return;
+
     const when = new Date().toLocaleString("th-TH", {
       timeZone: "Asia/Bangkok",
     });
@@ -1624,7 +1633,13 @@ ${bodyHtml}
     }
   };
 
-  const printBoqCompare = () => {
+  const printBoqCompare = async () => {
+    const supabase = createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const { features } = await loadUserFeatures(user.id);
+    if (!assertFeature(features, "boq_export_pdf", "พิมพ์ เปรียบเทียบต้นทุน / BOQ")) return;
+
     if (compareTags.length === 0) {
       setMsg("โหลด tag BOQ ก่อนพิมพ์");
       return;

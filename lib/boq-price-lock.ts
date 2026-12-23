@@ -137,7 +137,11 @@ export async function listBoqPriceVersions(
  * — snapshot ราคาที่มีใน project_boq_entries ตอนนี้
  * — ไม่ดึงราคาจากคลังใหม่
  */
-export async function saveBoqPrices(projectId: string, note?: string) {
+export async function saveBoqPrices(
+  projectId: string,
+  note?: string,
+  versionLabel?: string
+) {
   const entries = await loadEntries(projectId);
   if (!entries.length) {
     return {
@@ -147,10 +151,14 @@ export async function saveBoqPrices(projectId: string, note?: string) {
     };
   }
 
+  const label =
+    (versionLabel || "").trim() ||
+    `บันทึก BOQ (ล็อคราคา) · ${new Date().toLocaleString("th-TH")}`;
+
   const versionId = await snapshotVersion({
     projectId,
     action: "save",
-    label: "บันทึก BOQ (ล็อคราคา)",
+    label,
     note,
     entries,
   });
@@ -385,5 +393,81 @@ export async function rollbackBoqPrices(
     message: `ย้อนราคาแล้ว ${restored} รายการ จาก「${target.label}」(${new Date(target.created_at).toLocaleString("th-TH")})`,
     versionId: newVerId,
     restored,
+  };
+}
+
+/**
+ * ลบเวอร์ชันราคา + บรรทัด snapshot
+ * — ห้ามลบถ้าเป็นเวอร์ชันปัจจุบันเพียงอันเดียวโดยไม่ยืนยัน (UI จัดการ)
+ * — ถ้าลบ is_current จะเลื่อน current ไปเวอร์ชันล่าสุดที่เหลือ (ถ้ามี)
+ */
+export async function deleteBoqPriceVersion(
+  projectId: string,
+  versionId: string
+): Promise<{ success: boolean; message: string }> {
+  const supabase = createClient();
+
+  const { data: ver, error: vErr } = await supabase
+    .from("project_boq_price_versions")
+    .select("id, is_current, label, project_id")
+    .eq("id", versionId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+
+  if (vErr) throw new Error(vErr.message);
+  if (!ver) {
+    return { success: false, message: "ไม่พบเวอร์ชันนี้" };
+  }
+
+  // ลบ lines ก่อน (FK)
+  const { error: lineErr } = await supabase
+    .from("project_boq_price_version_lines")
+    .delete()
+    .eq("version_id", versionId);
+  if (lineErr) throw new Error(lineErr.message);
+
+  const { error: delErr } = await supabase
+    .from("project_boq_price_versions")
+    .delete()
+    .eq("id", versionId)
+    .eq("project_id", projectId);
+  if (delErr) throw new Error(delErr.message);
+
+  // ถ้าลบ current → ตั้งเวอร์ชันล่าสุดที่เหลือเป็น current
+  if (ver.is_current) {
+    const { data: rest } = await supabase
+      .from("project_boq_price_versions")
+      .select("id")
+      .eq("project_id", projectId)
+      .order("created_at", { ascending: false })
+      .limit(1);
+
+    const nextId = rest?.[0]?.id as string | undefined;
+    if (nextId) {
+      await supabase
+        .from("project_boq_price_versions")
+        .update({ is_current: true })
+        .eq("id", nextId);
+      await supabase
+        .from("projects")
+        .update({
+          boq_price_locked_version_id: nextId,
+        })
+        .eq("id", projectId);
+    } else {
+      await supabase
+        .from("projects")
+        .update({
+          boq_price_locked_version_id: null,
+          boq_price_locked_at: null,
+        })
+        .eq("id", projectId);
+    }
+  }
+
+  const name = ver.label || versionId.slice(0, 8);
+  return {
+    success: true,
+    message: `ลบเวอร์ชัน「${name}」แล้ว`,
   };
 }

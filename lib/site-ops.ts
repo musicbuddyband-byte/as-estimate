@@ -22,14 +22,17 @@ export function canUseSiteOps(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   features: any,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  canUseFn: (features: any, key: string) => boolean
+  _canUseFn?: (features: any, key: string) => boolean
 ): boolean {
-  if (canUseFn(features, FEATURE_SITE_OPS)) return true;
+  if (features == null) return true;
+  if (features[FEATURE_SITE_OPS] === true) return true;
   for (const a of FEATURE_SITE_OPS_ALIASES) {
-    if (canUseFn(features, a)) return true;
+    if (features[a] === true) return true;
   }
+  if (features[FEATURE_SITE_OPS] === false) return false;
   const known = [FEATURE_SITE_OPS, ...FEATURE_SITE_OPS_ALIASES];
-  return known.every((k) => features == null || features[k] === undefined);
+  // ไม่มีแถวใน member_features = ยังไม่ถูกจำกัด
+  return known.every((k) => features[k] === undefined);
 }
 
 export const BOQ_MAJOR_GROUPS: Record<string, string[]> = {

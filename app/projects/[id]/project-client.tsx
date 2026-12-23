@@ -1,5 +1,7 @@
 "use client";
 
+import { loadUserFeatures, isFeatureAllowed, type FeatureMap } from "@/lib/features";
+
 import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
@@ -365,6 +367,26 @@ function OpsIconSvg({ type }: { type: OpsIcon }) {
 
 export default function ProjectClient({ projectId }: { projectId: string }) {
   const router = useRouter();
+  const [feat, setFeat] = useState<FeatureMap>({});
+  useEffect(() => {
+    (async () => {
+      try {
+        const supabase = createClient();
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) return;
+        const { features } = await loadUserFeatures(user.id);
+        setFeat(features);
+      } catch {}
+    })();
+  }, []);
+  const featOk = (key: string) => isFeatureAllowed(feat, key);
+  const pushFeat = (key: string, path: string) => {
+    if (!featOk(key)) {
+      alert("แพ็กเกจยังไม่เปิดฟีเจอร์นี้");
+      return;
+    }
+    router.push(path);
+  };
   const [project, setProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
   const [kpi, setKpi] = useState<KpiSnap>({});
@@ -429,8 +451,31 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
   }, [kpi]);
 
   const goOps = (card: OpsCard) => {
+    const absKey: Record<string, string> = {
+      "/org-master": "org_master",
+      "/org-master-std": "org_master_std",
+      "/org-overview": "org_overview",
+      "/attendance": "attendance",
+      "/my-tasks": "my_tasks",
+      "/guide": "workflow_guide",
+    };
+    const hrefKey: Record<string, string> = {
+      site: "site_ops",
+      finance: "site_finance",
+      docs: "project_docs",
+    };
     if (card.href === "absolute" && card.absolutePath) {
+      const k = absKey[card.absolutePath];
+      if (k && !featOk(k)) {
+        alert("แพ็กเกจยังไม่เปิดฟีเจอร์นี้");
+        return;
+      }
       router.push(card.absolutePath);
+      return;
+    }
+    const hk = hrefKey[String(card.href)] || String(card.href);
+    if (!featOk(hk)) {
+      alert("แพ็กเกจยังไม่เปิดฟีเจอร์นี้");
       return;
     }
     router.push(`/projects/${projectId}/${card.href}`);
@@ -482,7 +527,7 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
               size="sm"
               variant="outline"
               className="border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800"
-              onClick={() => router.push(`/projects/${projectId}/site`)}
+              onClick={() => pushFeat("site_ops", `/projects/${projectId}/site`)}
             >
               คุมไซต์
             </Button>
@@ -490,14 +535,14 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
               size="sm"
               variant="outline"
               className="border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800"
-              onClick={() => router.push(`/projects/${projectId}/boq`)}
+              onClick={() => pushFeat("boq_view", `/projects/${projectId}/boq`)}
             >
               เปิด BOQ
             </Button>
             <Button
               size="sm"
               className="bg-sky-600 text-white shadow-lg shadow-sky-900/30 hover:bg-sky-500"
-              onClick={() => router.push(`/projects/${projectId}/structure`)}
+              onClick={() => pushFeat("calc_structure", `/projects/${projectId}/structure`)}
             >
               เริ่มถอดปริมาณ
             </Button>
@@ -720,7 +765,22 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
                 disabled={!m.ready}
                 onClick={() => {
                   if (!m.ready) return;
-                  router.push(`/projects/${projectId}/${m.path}`);
+                  (() => {
+                    const pathKey: Record<string, string> = {
+                      structure: "calc_structure",
+                      roof: "calc_roof",
+                      arch: "calc_architecture",
+                      sanitary: "calc_sanitary",
+                      electrical: "calc_electrical",
+                      boq: "boq_view",
+                    };
+                    const k = pathKey[m.path] || pathKey[m.path.split("/")[0]];
+                    if (k && !featOk(k)) {
+                      alert("แพ็กเกจยังไม่เปิดฟีเจอร์นี้");
+                      return;
+                    }
+                    router.push(`/projects/${projectId}/${m.path}`);
+                  })();
                 }}
                 className={`group relative overflow-hidden rounded-2xl border p-4 text-left shadow-lg shadow-black/20 transition ${
                   m.ready

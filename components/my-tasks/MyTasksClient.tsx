@@ -1,5 +1,7 @@
 "use client";
 
+import FeatureGate from "@/components/FeatureGate";
+
 /**
  * วางที่: components/my-tasks/MyTasksClient.tsx
  * งานของพนักงาน — งานทั่วไป + แผนเป็นขั้น + แผนตรวจ
@@ -30,7 +32,7 @@ const TYPE_LABEL: Record<string, string> = {
   transfer: "ย้าย/ยืม/คืน",
 };
 
-export default function MyTasksClient() {
+function MyTasksClientInner() {
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
   const [tasks, setTasks] = useState<(ProjectTask & { project_name?: string })[]>(
@@ -506,5 +508,13 @@ export default function MyTasksClient() {
         </ul>
       )}
     </div>
+  );
+}
+
+export default function MyTasksClient(props: any) {
+  return (
+    <FeatureGate featureKey="my_tasks" title="ไม่มีสิทธิ์เข้าหน้านี้">
+      <MyTasksClientInner {...props} />
+    </FeatureGate>
   );
 }

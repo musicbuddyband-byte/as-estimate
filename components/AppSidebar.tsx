@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
+import { loadUserFeatures, isFeatureAllowed, type FeatureMap } from "@/lib/features";
 import { Button } from "@/components/ui/button";
 
 type Props = {
@@ -40,6 +41,7 @@ const emptySnapshot = (): KpiSnapshot => ({
 
 const MAJOR_CARDS: {
   key: keyof Omit<KpiSnapshot, "updatedAt" | "all">;
+  featureKey: string;
   title: string;
   href: (id: string) => string;
   match: (path: string, id: string) => boolean;
@@ -50,6 +52,7 @@ const MAJOR_CARDS: {
 }[] = [
   {
     key: "structure",
+    featureKey: "calc_structure",
     title: "โครงสร้าง",
     href: (id) => `/projects/${id}/structure`,
     match: (path, id) =>
@@ -61,6 +64,7 @@ const MAJOR_CARDS: {
   },
   {
     key: "roof",
+    featureKey: "calc_roof",
     title: "หลังคา",
     href: (id) => `/projects/${id}/roof`,
     match: (path, id) => path.startsWith(`/projects/${id}/roof`),
@@ -71,6 +75,7 @@ const MAJOR_CARDS: {
   },
   {
     key: "arch",
+    featureKey: "calc_architecture",
     title: "สถาปัตยกรรม",
     href: (id) => `/projects/${id}/arch`,
     match: (path, id) => path.startsWith(`/projects/${id}/arch`),
@@ -81,6 +86,7 @@ const MAJOR_CARDS: {
   },
   {
     key: "sanitary",
+    featureKey: "calc_sanitary",
     title: "สุขาภิบาล",
     href: (id) => `/projects/${id}/sanitary`,
     match: (path, id) => path.startsWith(`/projects/${id}/sanitary`),
@@ -91,6 +97,7 @@ const MAJOR_CARDS: {
   },
   {
     key: "electrical",
+    featureKey: "calc_electrical",
     title: "ไฟฟ้า",
     href: (id) => `/projects/${id}/electrical`,
     match: (path, id) => path.startsWith(`/projects/${id}/electrical`),
@@ -120,25 +127,32 @@ function NavItem({
   label,
   onClick,
   indent = false,
+  locked = false,
 }: {
   active: boolean;
   label: string;
   onClick: () => void;
   indent?: boolean;
+  locked?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      disabled={locked}
+      title={locked ? "แพ็กเกจของคุณยังไม่เปิดฟีเจอร์นี้" : undefined}
       className={`w-full rounded-xl text-left text-[13px] transition ${
         indent ? "px-3 py-1.5 pl-3.5" : "px-3 py-2"
       } ${
-        active
-          ? "bg-sky-500/20 text-white shadow-sm shadow-sky-950/30 ring-1 ring-sky-500/30"
-          : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-100"
+        locked
+          ? "text-slate-600 cursor-not-allowed opacity-50"
+          : active
+            ? "bg-sky-500/20 text-white shadow-sm shadow-sky-950/30 ring-1 ring-sky-500/30"
+            : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-100"
       }`}
     >
       {label}
+      {locked ? <span className="ml-1 text-[10px] text-slate-600">ล็อก</span> : null}
     </button>
   );
 }
@@ -205,6 +219,13 @@ export default function AppSidebar({ projectId, projectName }: Props) {
     site: true,
     admin: false,
   });
+  const [feat, setFeat] = useState<FeatureMap | null>(null);
+  const featOk = (key: string) =>
+    feat == null || isFeatureAllowed(feat, key);
+  const goFeat = (key: string, href: string) => {
+    if (!featOk(key)) return;
+    go(href);
+  };
 
   const readKpi = useCallback(() => {
     if (!projectId) {
@@ -235,6 +256,12 @@ export default function AppSidebar({ projectId, projectName }: Props) {
         .eq("id", user.id)
         .single();
       setIsAdmin(data?.role === "admin");
+      try {
+        const { features } = await loadUserFeatures(user.id);
+        setFeat(features);
+      } catch {
+        setFeat({});
+      }
     };
     void load();
   }, []);
@@ -360,12 +387,14 @@ export default function AppSidebar({ projectId, projectName }: Props) {
           <NavItem
             active={isActive("/org-master")}
             label="คลังวัสดุบริษัท"
-            onClick={() => go("/org-master")}
+            locked={!featOk("org_master")}
+            onClick={() => goFeat("org_master", "/org-master")}
           />
           <NavItem
             active={isActive("/org-master-std")}
             label="ออกแบบต้นทุนบริษัท"
-            onClick={() => go("/org-master-std")}
+            locked={!featOk("org_master_std")}
+            onClick={() => goFeat("org_master_std", "/org-master-std")}
           />
           <NavItem
             active={isActive("/guide")}
@@ -375,17 +404,20 @@ export default function AppSidebar({ projectId, projectName }: Props) {
           <NavItem
             active={isActive("/org-overview")}
             label="ภาพรวมบริษัท"
-            onClick={() => go("/org-overview")}
+            locked={!featOk("org_overview")}
+            onClick={() => goFeat("org_overview", "/org-overview")}
           />
           <NavItem
             active={isActive("/attendance")}
             label="เข้างานวันนี้"
-            onClick={() => go("/attendance")}
+            locked={!featOk("attendance")}
+            onClick={() => goFeat("attendance", "/attendance")}
           />
           <NavItem
             active={isActive("/my-tasks")}
             label="งานของฉัน"
-            onClick={() => go("/my-tasks")}
+            locked={!featOk("my_tasks")}
+            onClick={() => goFeat("my_tasks", "/my-tasks")}
           />
         </div>
 
@@ -407,7 +439,8 @@ export default function AppSidebar({ projectId, projectName }: Props) {
               <NavItem
                 active={isActive(`/projects/${projectId}/boq`)}
                 label="BOQ รวม"
-                onClick={() => go(`/projects/${projectId}/boq`)}
+                locked={!featOk("boq_view")}
+                onClick={() => goFeat("boq_view", `/projects/${projectId}/boq`)}
               />
             </div>
 
@@ -440,7 +473,7 @@ export default function AppSidebar({ projectId, projectName }: Props) {
                     <button
                       key={card.key}
                       type="button"
-                      onClick={() => go(card.href(projectId))}
+                      onClick={() => goFeat(card.featureKey, card.href(projectId))}
                       className={`relative w-full overflow-hidden rounded-xl border px-2.5 py-2 text-left transition ${
                         active
                           ? `${card.border} bg-slate-900/80 shadow-md`
@@ -554,13 +587,13 @@ export default function AppSidebar({ projectId, projectName }: Props) {
                   indent
                   active={isActive(`/projects/${projectId}/sanitary`)}
                   label="สุขาภิบาล (ท่อ · ประปา · สุขภัณฑ์)"
-                  onClick={() => go(`/projects/${projectId}/sanitary`)}
+                  onClick={() => goFeat("calc_sanitary", `/projects/${projectId}/sanitary`)}
                 />
                 <NavItem
                   indent
                   active={isActive(`/projects/${projectId}/electrical`)}
                   label="ไฟฟ้า (จุดไฟ · ท่อ · สาย)"
-                  onClick={() => go(`/projects/${projectId}/electrical`)}
+                  onClick={() => goFeat("calc_electrical", `/projects/${projectId}/electrical`)}
                 />
               </NavGroup>
 
@@ -580,25 +613,29 @@ export default function AppSidebar({ projectId, projectName }: Props) {
                   indent
                   active={isActive(`/projects/${projectId}/site`)}
                   label="ควบคุมหน้างาน"
-                  onClick={() => go(`/projects/${projectId}/site`)}
+                  locked={!featOk("site_ops")}
+                  onClick={() => goFeat("site_ops", `/projects/${projectId}/site`)}
                 />
                 <NavItem
                   indent
                   active={isActive(`/projects/${projectId}/finance`)}
                   label="งานการเงิน"
-                  onClick={() => go(`/projects/${projectId}/finance`)}
+                  locked={!featOk("site_finance")}
+                  onClick={() => goFeat("site_finance", `/projects/${projectId}/finance`)}
                 />
                 <NavItem
                   indent
                   active={isActive(`/projects/${projectId}/docs`)}
                   label="เอกสารโครงการ"
-                  onClick={() => go(`/projects/${projectId}/docs`)}
+                  locked={!featOk("project_docs")}
+                  onClick={() => goFeat("project_docs", `/projects/${projectId}/docs`)}
                 />
                 <NavItem
                   indent
                   active={isActive(`/projects/${projectId}/progress`)}
                   label="หน้างาน (progress)"
-                  onClick={() => go(`/projects/${projectId}/progress`)}
+                  locked={!featOk("site_progress")}
+                  onClick={() => goFeat("site_progress", `/projects/${projectId}/progress`)}
                 />
               </NavGroup>
             </div>
@@ -635,7 +672,7 @@ export default function AppSidebar({ projectId, projectName }: Props) {
               indent
               active={isActive("/org-master")}
               label="คลังวัสดุบริษัท"
-              onClick={() => go("/org-master")}
+              onClick={() => goFeat("org_master", "/org-master")}
             />
           </NavGroup>
         ) : null}

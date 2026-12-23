@@ -36,7 +36,7 @@ import {
   GROUP_LABEL as ELECTRICAL_GROUP_LABEL,
   type ElectricalProjectState,
 } from "../electrical/electrical-types";
-import { loadUserFeatures, canUse } from "@/lib/features";
+import { loadUserFeatures, canUse, assertFeature, isFeatureAllowed, type FeatureMap } from "@/lib/features";
 import BoqPriceLockBar from "@/components/boq/BoqPriceLockBar";
 import {
   saveBoqPrices,
@@ -376,6 +376,21 @@ function calcRoofFrameQty(
 }
 
 export default function BoqClient({ projectId }: { projectId: string }) {
+  const [packFeatures, setPackFeatures] = useState<FeatureMap>({});
+  const [featuresLoaded, setFeaturesLoaded] = useState(false);
+  useEffect(() => {
+    (async () => {
+      try {
+        const supabase = createClient();
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) return;
+        const { features } = await loadUserFeatures(user.id);
+        setPackFeatures(features);
+      } catch {}
+      setFeaturesLoaded(true);
+    })();
+  }, []);
+
   const router = useRouter();
   const [projectName, setProjectName] = useState("");
   const [clientName, setClientName] = useState("");
@@ -2213,10 +2228,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
   }
 
   const { features } = await loadUserFeatures(user.id);
-  if (!canUse(features, "boq_export_excel")) {
-    alert("แพ็กเกจนี้ยังไม่รวม Export Excel — กรุณาอัปเกรด");
-    return;
-  }
+  if (!assertFeature(features, "boq_export_excel", "Export Excel (BOQ รวม)")) return;
   // --- จบเช็คสิทธิ์ ---
 
   const sheets: { name: string; body: string }[] = [
@@ -2308,7 +2320,15 @@ ${worksheets}
     URL.revokeObjectURL(url);
   };
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    const supabase = createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      alert("กรุณาเข้าสู่ระบบใหม่");
+      return;
+    }
+    const { features } = await loadUserFeatures(user.id);
+    if (!assertFeature(features, "boq_export_pdf", "ปริ้น PDF (BOQ รวม)")) return;
     window.print();
   };
 
@@ -2417,18 +2437,23 @@ ${worksheets}
             <Button
               size="sm"
               variant="outline"
-              className="border-emerald-600/50 bg-emerald-950/40 text-emerald-100 hover:bg-emerald-900/60"
+              className="border-emerald-600/50 bg-emerald-950/40 text-emerald-100 hover:bg-emerald-900/60 disabled:opacity-40"
               onClick={handleExportExcel}
-              disabled={rows.length === 0}
+              disabled={rows.length === 0 || (featuresLoaded && !isFeatureAllowed(packFeatures, "boq_export_excel"))}
+              title={!isFeatureAllowed(packFeatures, "boq_export_excel") ? "ไม่มีสิทธิ์ boq_export_excel" : undefined}
             >
               Export Excel
+              {featuresLoaded && !isFeatureAllowed(packFeatures, "boq_export_excel") ? " 🔒" : ""}
             </Button>
             <Button
               size="sm"
-              className="bg-sky-600 text-white hover:bg-sky-500"
-              onClick={handlePrint}
+              className="bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40"
+              onClick={() => void handlePrint()}
+              disabled={featuresLoaded && !isFeatureAllowed(packFeatures, "boq_export_pdf")}
+              title={!isFeatureAllowed(packFeatures, "boq_export_pdf") ? "ไม่มีสิทธิ์ boq_export_pdf" : undefined}
             >
               ปริ้น / PDF
+              {featuresLoaded && !isFeatureAllowed(packFeatures, "boq_export_pdf") ? " 🔒" : ""}
             </Button>
           </div>
         </div>

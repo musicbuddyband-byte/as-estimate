@@ -1,5 +1,7 @@
 "use client";
 
+import FeatureGate from "@/components/FeatureGate";
+
 /**
  * วางที่: components/docs/ProjectDocsClient.tsx
  * เอกสาร & ข้อมูลโครงการสำคัญ
@@ -120,7 +122,7 @@ function statusTone(s: string): "slate" | "emerald" | "rose" | "amber" | "sky" {
   return "slate";
 }
 
-export default function ProjectDocsClient({ projectId }: { projectId: string }) {
+function ProjectDocsClientInner({ projectId }: { projectId: string }) {
   const [tab, setTab] = useState<Tab>("handover");
   const [projectName, setProjectName] = useState("");
   const [inspectorLabel, setInspectorLabel] = useState("");
@@ -1930,5 +1932,13 @@ export default function ProjectDocsClient({ projectId }: { projectId: string }) 
         )}
       </main>
     </div>
+  );
+}
+
+export default function ProjectDocsClient(props: any) {
+  return (
+    <FeatureGate featureKey="project_docs" title="ไม่มีสิทธิ์เข้าหน้านี้">
+      <ProjectDocsClientInner {...props} />
+    </FeatureGate>
   );
 }

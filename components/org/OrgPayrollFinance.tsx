@@ -1,5 +1,7 @@
 "use client";
 
+import FeatureGate from "@/components/FeatureGate";
+
 /**
  * วางที่: components/org/OrgPayrollFinance.tsx
  * หน้าการเงินนักบัญชี — งวดเดือน/ไตรมาส · ขอจ่าย/อนุมัติ/จ่ายแล้ว · ดันเข้าโครงการ
@@ -33,7 +35,7 @@ const STATUS_LABEL: Record<string, string> = {
   paid: "จ่ายแล้ว",
 };
 
-export default function OrgPayrollFinance({
+function OrgPayrollFinanceInner({
   organizationId,
   isAdmin,
 }: {
@@ -863,5 +865,13 @@ export default function OrgPayrollFinance({
       </div>
       </div>
     </div>
+  );
+}
+
+export default function OrgPayrollFinance(props: any) {
+  return (
+    <FeatureGate featureKey="org_payroll" title="ไม่มีสิทธิ์จัดการส่วนนี้">
+      <OrgPayrollFinanceInner {...props} />
+    </FeatureGate>
   );
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import FeatureGate from "@/components/FeatureGate";
+
 /**
  * วางที่: components/org/OrgPeopleAdmin.tsx
  * เลือกสมาชิกจากอีเมลที่ลงทะเบียน → ดึงชื่ออัตโนมัติ
@@ -19,7 +21,7 @@ import {
 
 const ORG_ROLES: OrgRole[] = ["owner", "admin", "member", "viewer"];
 
-export default function OrgPeopleAdmin({
+function OrgPeopleAdminInner({
   organizationId,
 }: {
   organizationId: string;
@@ -379,5 +381,14 @@ export default function OrgPeopleAdmin({
         </div>
       )}
     </div>
+  );
+}
+
+
+export default function OrgPeopleAdmin(props: any) {
+  return (
+    <FeatureGate featureKey="org_people" title="ไม่มีสิทธิ์จัดการส่วนนี้">
+      <OrgPeopleAdminInner {...props} />
+    </FeatureGate>
   );
 }
