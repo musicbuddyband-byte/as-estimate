@@ -20,6 +20,7 @@ type KpiSnap = {
   arch?: { mat: number; lab: number; total: number };
   electrical?: { mat: number; lab: number; total: number };
   sanitary?: { mat: number; lab: number; total: number };
+  roof?: { mat: number; lab: number; total: number };
   grand?: number;
 };
 
@@ -36,6 +37,31 @@ type ModuleCard = {
   bar: string;
   icon: "structure" | "roof" | "arch" | "elec" | "san" | "boq" | "soon";
 };
+
+/** ฟีเจอร์ใช้งานจริง — ระดับโปรเจกต์ / องค์กร */
+type OpsCard = {
+  key: string;
+  name: string;
+  desc: string;
+  /** path เต็ม หรือ relative ใต้ /projects/:id */
+  href: "site" | "finance" | "docs" | "absolute";
+  absolutePath?: string;
+  scope: "project" | "org";
+  accent: string;
+  glow: string;
+  border: string;
+  icon: OpsIcon;
+};
+
+type OpsIcon =
+  | "site"
+  | "finance"
+  | "docs"
+  | "warehouse"
+  | "std"
+  | "overview"
+  | "attendance"
+  | "tasks";
 
 const MODULES: ModuleCard[] = [
   {
@@ -107,7 +133,7 @@ const MODULES: ModuleCard[] = [
     key: "boq",
     name: "สรุป BOQ",
     nameEn: "Bill of Quantities",
-    desc: "รวมทุกหมวด · วัสดุ · ค่าแรง · ส่งออก",
+    desc: "รวมทุกหมวด · วัสดุ · ค่าแรง · ล็อคราคา · ส่งออก",
     path: "boq",
     ready: true,
     accent: "text-rose-200",
@@ -118,41 +144,102 @@ const MODULES: ModuleCard[] = [
   },
 ];
 
-const ROADMAP = [
+const PROJECT_OPS: OpsCard[] = [
   {
-    title: "Cash Flow & งวดงาน",
-    desc: "วางแผนเบิกงวดจาก BOQ · เงินสดที่ต้องเรียก · วันสั่งของเข้าไซต์",
-    tag: "การเงิน",
+    key: "site",
+    name: "ควบคุมหน้างาน",
+    desc: "งาน · ของ · คน · ปฏิทิน · รายงานวัน · ต้นทุนจริง vs BOQ",
+    href: "site",
+    scope: "project",
+    accent: "text-sky-200",
+    glow: "bg-sky-500/25",
+    border: "border-sky-500/30",
+    icon: "site",
   },
   {
-    title: "ความคืบหน้าโปรเจกต์",
-    desc: "ติดตาม % งานจริง เทียบ BOQ · รายงานสถานะแบบเรียลไทม์",
-    tag: "Progress",
+    key: "finance",
+    name: "งานการเงิน",
+    desc: "รายรับ–รายจ่าย · วางแผนรับ/จ่าย · จัดสรร · งบประมาณ BOQ",
+    href: "finance",
+    scope: "project",
+    accent: "text-emerald-200",
+    glow: "bg-emerald-500/25",
+    border: "border-emerald-500/30",
+    icon: "finance",
   },
   {
-    title: "ควบคุมเบิกจ่ายวัสดุ",
-    desc: "เทียบเบิกใช้กับ BOQ · เก็บบิล/สลิป · กำไร–ขาดทุนสด",
-    tag: "Cost control",
+    key: "docs",
+    name: "เอกสารโครงการ",
+    desc: "ตรวจรับก่อนส่งมอบ · สเปควัสดุ · เซอร์วิส · แบบก่อสร้าง",
+    href: "docs",
+    scope: "project",
+    accent: "text-violet-200",
+    glow: "bg-violet-500/25",
+    border: "border-violet-500/30",
+    icon: "docs",
+  },
+];
+
+const ORG_OPS: OpsCard[] = [
+  {
+    key: "org_master",
+    name: "คลังวัสดุบริษัท",
+    desc: "Master วัสดุ/ค่าแรง/เครื่องมือ ขององค์กร · นำเข้าจากคลังกลาง",
+    href: "absolute",
+    absolutePath: "/org-master",
+    scope: "org",
+    accent: "text-amber-200",
+    glow: "bg-amber-500/20",
+    border: "border-amber-500/30",
+    icon: "warehouse",
   },
   {
-    title: "สต็อกเครื่องมือ · ไซต์",
-    desc: "นำเข้า · เบิก · คืน · ค่าเดินทาง · น้ำมัน · ของเสียหน้างาน",
-    tag: "Inventory",
+    key: "org_std",
+    name: "ออกแบบต้นทุนบริษัท",
+    desc: "มาตรฐาน ratio/mix/โครง · ส่วนประกอบ · ส่งออกไปคลังบริษัท",
+    href: "absolute",
+    absolutePath: "/org-master-std",
+    scope: "org",
+    accent: "text-orange-200",
+    glow: "bg-orange-500/20",
+    border: "border-orange-500/30",
+    icon: "std",
   },
   {
-    title: "แรงงาน & Work log",
-    desc: "บันทึกงานตรง BOQ · ค่าแรงต่องวด · รายงานไลน์ผู้เกี่ยวข้อง",
-    tag: "Labor",
+    key: "org_overview",
+    name: "ภาพรวมบริษัท",
+    desc: "สรุปทุกโปรเจกต์ · ความคืบหน้า · เงิน · วัสดุเหลือ · ประชุมบอร์ด",
+    href: "absolute",
+    absolutePath: "/org-overview",
+    scope: "org",
+    accent: "text-cyan-200",
+    glow: "bg-cyan-500/20",
+    border: "border-cyan-500/30",
+    icon: "overview",
   },
   {
-    title: "เอกสาร · สัญญา · รูป",
-    desc: "สัญญา · แบบ · แก้แบบ · ภาพส่งงาน ประมวลผลท้ายโปรเจกต์",
-    tag: "Docs",
+    key: "attendance",
+    name: "เข้างานวันนี้",
+    desc: "ลงเวลาเข้า–ออก · หลายไซต์ · ผูก To-do · รูปยืนยัน",
+    href: "absolute",
+    absolutePath: "/attendance",
+    scope: "org",
+    accent: "text-lime-200",
+    glow: "bg-lime-500/20",
+    border: "border-lime-500/30",
+    icon: "attendance",
   },
   {
-    title: "คลัง Master แยกบริษัท",
-    desc: "สมาชิกกำหนดวัสดุขององค์กรเอง · ส่วนกลางแก้ได้เฉพาะแอดมิน",
-    tag: "Master",
+    key: "my_tasks",
+    name: "งานของฉัน",
+    desc: "งานที่ได้รับมอบหมาย · ส่งงาน · อัปเดต % · แนบรูป",
+    href: "absolute",
+    absolutePath: "/my-tasks",
+    scope: "org",
+    accent: "text-fuchsia-200",
+    glow: "bg-fuchsia-500/20",
+    border: "border-fuchsia-500/30",
+    icon: "tasks",
   },
 ];
 
@@ -217,6 +304,65 @@ function ModuleIcon({ type }: { type: ModuleCard["icon"] }) {
   }
 }
 
+function OpsIconSvg({ type }: { type: OpsIcon }) {
+  const cls = "h-6 w-6";
+  switch (type) {
+    case "site":
+      return (
+        <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <path d="M3 21h18M5 21V10l7-5 7 5v11M9 21v-6h6v6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "finance":
+      return (
+        <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <path d="M12 3v18M7 8h8a3 3 0 010 6H9a3 3 0 000 6h8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "docs":
+      return (
+        <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <path d="M7 3h7l5 5v13a1 1 0 01-1 1H7a1 1 0 01-1-1V4a1 1 0 011-1z" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M14 3v5h5M9 13h6M9 17h4" strokeLinecap="round" />
+        </svg>
+      );
+    case "warehouse":
+      return (
+        <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <path d="M3 9l9-6 9 6v11a1 1 0 01-1 1H4a1 1 0 01-1-1V9z" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M9 22V12h6v10" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "std":
+      return (
+        <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <path d="M4 6h16M4 12h10M4 18h7M16 12l4 2-4 2v-4z" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "overview":
+      return (
+        <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <path d="M4 19V9M10 19V5M16 19v-7M22 19H2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "attendance":
+      return (
+        <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "tasks":
+      return (
+        <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <path d="M9 11l3 3L22 4M3 12v7a1 1 0 001 1h7" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    default:
+      return null;
+  }
+}
+
 export default function ProjectClient({ projectId }: { projectId: string }) {
   const router = useRouter();
   const [project, setProject] = useState<Project | null>(null);
@@ -265,19 +411,30 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
     const a = kpi.arch?.total || 0;
     const e = kpi.electrical?.total || 0;
     const san = kpi.sanitary?.total || 0;
+    const r = kpi.roof?.total || 0;
     const mat =
       (kpi.structure?.mat || 0) +
       (kpi.arch?.mat || 0) +
       (kpi.electrical?.mat || 0) +
-      (kpi.sanitary?.mat || 0);
+      (kpi.sanitary?.mat || 0) +
+      (kpi.roof?.mat || 0);
     const lab =
       (kpi.structure?.lab || 0) +
       (kpi.arch?.lab || 0) +
       (kpi.electrical?.lab || 0) +
-      (kpi.sanitary?.lab || 0);
-    const grand = kpi.grand || s + a + e + san || mat + lab;
+      (kpi.sanitary?.lab || 0) +
+      (kpi.roof?.lab || 0);
+    const grand = kpi.grand || s + a + e + san + r || mat + lab;
     return { mat, lab, grand, modules: MODULES.filter((m) => m.ready).length };
   }, [kpi]);
+
+  const goOps = (card: OpsCard) => {
+    if (card.href === "absolute" && card.absolutePath) {
+      router.push(card.absolutePath);
+      return;
+    }
+    router.push(`/projects/${projectId}/${card.href}`);
+  };
 
   if (loading) {
     return (
@@ -294,7 +451,6 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
-      {/* Header */}
       <header className="sticky top-0 z-20 border-b border-slate-800/60 bg-slate-950/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4 pl-16 lg:pl-4">
           <div className="flex items-center gap-3">
@@ -322,6 +478,14 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800"
+              onClick={() => router.push(`/projects/${projectId}/site`)}
+            >
+              คุมไซต์
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -354,27 +518,22 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
                 Smart Cost Code · SCC App
               </p>
               <h2 className="mt-1.5 text-2xl font-semibold tracking-tight text-white sm:text-3xl">
-                ศูนย์ควบคุมประมาณราคา
+                ศูนย์ควบคุมประมาณราคา & ไซต์งาน
               </h2>
               <p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-400">
-                ถอดปริมาณโครงสร้าง สถาปัตย์ ไฟฟ้า สุขาภิบาล แล้วส่งเข้า BOQ รวม
-                — พื้นฐานสำหรับ Cash Flow ควบคุมต้นทุน และติดตามไซต์งานในอนาคต
+                ถอดปริมาณ → BOQ → คุมไซต์ การเงิน เอกสาร และทีมงาน ในที่เดียว
               </p>
               <div className="mt-4 flex flex-wrap gap-2">
                 <span className="rounded-full border border-slate-700 bg-slate-950/60 px-3 py-1 text-[11px] text-slate-400">
-                  {totals.modules} โมดูลพร้อมใช้
-                </span>
-                <span className="rounded-full border border-slate-700 bg-slate-950/60 px-3 py-1 text-[11px] text-slate-400">
-                  ซิงก์ BOQ
+                  {totals.modules} โมดูลประมาณราคา
                 </span>
                 <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-[11px] text-sky-300">
-                  Professional takeoff
+                  คุมไซต์ · การเงิน · เอกสาร
                 </span>
               </div>
             </div>
 
-            {/* KPI */}
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-2 sm:gap-3">
+            <div className="grid grid-cols-2 gap-2 sm:gap-3">
               <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-3">
                 <p className="text-[10px] text-emerald-400/80">ค่าวัสดุ (ประมาณ)</p>
                 <p className="mt-1 text-lg font-semibold tabular-nums text-emerald-100">
@@ -395,7 +554,6 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
                 <p className="mt-1 text-2xl font-semibold tabular-nums text-white">
                   {fmt(totals.grand)}
                 </p>
-                {/* mini bar */}
                 <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-slate-800">
                   <div
                     className="bg-gradient-to-r from-emerald-500 to-emerald-400 transition-all duration-700"
@@ -417,14 +575,6 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
                       }%`,
                     }}
                   />
-                </div>
-                <div className="mt-1.5 flex gap-4 text-[10px] text-slate-500">
-                  <span className="flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> วัสดุ
-                  </span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" /> ค่าแรง
-                  </span>
                 </div>
               </div>
             </div>
@@ -463,13 +613,101 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
           </p>
         )}
 
-        {/* Modules */}
+        {/* ─── ฟีเจอร์โปรเจกต์ (พร้อมใช้) ─── */}
+        <section>
+          <div className="mb-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-sky-400/90">
+              โปรเจกต์นี้
+            </p>
+            <p className="text-sm font-semibold text-white">คุมไซต์ · การเงิน · เอกสาร</p>
+            <p className="text-[11px] text-slate-500">
+              เข้าใช้งานจริง — ไม่ใช่ Roadmap แล้ว
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {PROJECT_OPS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                onClick={() => goOps(c)}
+                className={`group relative overflow-hidden rounded-2xl border p-4 text-left shadow-lg shadow-black/20 transition hover:-translate-y-0.5 hover:shadow-xl ${c.border} bg-slate-900/70 hover:bg-slate-900`}
+              >
+                <div
+                  className={`pointer-events-none absolute -right-6 -top-6 h-24 w-24 rounded-full ${c.glow} blur-2xl`}
+                />
+                <div className="relative flex items-start justify-between gap-3">
+                  <div
+                    className={`flex h-11 w-11 items-center justify-center rounded-xl border border-slate-700/80 bg-slate-950/70 ${c.accent}`}
+                  >
+                    <OpsIconSvg type={c.icon} />
+                  </div>
+                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                    พร้อมใช้
+                  </span>
+                </div>
+                <div className="relative mt-3">
+                  <p className={`text-base font-semibold ${c.accent}`}>{c.name}</p>
+                  <p className="mt-2 text-xs leading-relaxed text-slate-400">{c.desc}</p>
+                </div>
+                <div className="relative mt-4 text-right text-[11px] font-medium text-slate-400 group-hover:text-sky-300">
+                  เปิด →
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* ─── ฟีเจอร์องค์กร / พนักงาน ─── */}
+        <section>
+          <div className="mb-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-violet-300/90">
+              องค์กร & ทีม
+            </p>
+            <p className="text-sm font-semibold text-white">คลัง · ต้นทุน · ภาพรวม · เข้างาน</p>
+            <p className="text-[11px] text-slate-500">
+              ใช้ร่วมทุกโปรเจกต์ในบริษัท
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {ORG_OPS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                onClick={() => goOps(c)}
+                className={`group relative overflow-hidden rounded-2xl border p-4 text-left shadow-lg shadow-black/20 transition hover:-translate-y-0.5 hover:shadow-xl ${c.border} bg-slate-900/70 hover:bg-slate-900`}
+              >
+                <div
+                  className={`pointer-events-none absolute -right-6 -top-6 h-24 w-24 rounded-full ${c.glow} blur-2xl`}
+                />
+                <div className="relative flex items-start justify-between gap-3">
+                  <div
+                    className={`flex h-11 w-11 items-center justify-center rounded-xl border border-slate-700/80 bg-slate-950/70 ${c.accent}`}
+                  >
+                    <OpsIconSvg type={c.icon} />
+                  </div>
+                  <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-300">
+                    องค์กร
+                  </span>
+                </div>
+                <div className="relative mt-3">
+                  <p className={`text-base font-semibold ${c.accent}`}>{c.name}</p>
+                  <p className="mt-2 text-xs leading-relaxed text-slate-400">{c.desc}</p>
+                </div>
+                <div className="relative mt-4 text-right text-[11px] font-medium text-slate-400 group-hover:text-violet-300">
+                  เปิด →
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* Modules ประมาณราคา */}
         <section>
           <div className="mb-3 flex items-end justify-between">
             <div>
               <p className="text-sm font-semibold text-white">หมวดงานประมาณราคา</p>
               <p className="text-[11px] text-slate-500">
-                เลือกหมวดเพื่อถอดปริมาณ — ข้อมูลไหลเข้า BOQ อัตโนมัติ
+                ถอดปริมาณ — ข้อมูลไหลเข้า BOQ
               </p>
             </div>
           </div>
@@ -527,42 +765,8 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
           </div>
         </section>
 
-        {/* Roadmap */}
-        <section className="relative overflow-hidden rounded-3xl border border-slate-800/80 bg-slate-900/50 p-6">
-          <div className="pointer-events-none absolute -right-10 top-0 h-40 w-40 rounded-full bg-violet-500/10 blur-3xl" />
-          <div className="relative mb-4 flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-violet-300/80">
-                Roadmap
-              </p>
-              <h3 className="text-lg font-semibold text-white">
-                ฟีเจอร์ถัดไป · จาก BOQ สู่ไซต์งานจริง
-              </h3>
-              <p className="mt-1 max-w-2xl text-xs text-slate-500">
-                เมื่อมี BOQ ครบ จะต่อยอดเป็นระบบบริหารเงิน วัสดุ แรงงาน
-                และรายงานหน้างานแบบมืออาชีพ
-              </p>
-            </div>
-          </div>
-          <div className="relative grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {ROADMAP.map((r) => (
-              <div
-                key={r.title}
-                className="rounded-2xl border border-slate-800/80 bg-slate-950/50 p-4 transition hover:border-slate-700"
-              >
-                <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-400">
-                  {r.tag}
-                </span>
-                <p className="mt-2 text-sm font-medium text-slate-100">{r.title}</p>
-                <p className="mt-1 text-xs leading-relaxed text-slate-500">{r.desc}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
         <p className="pb-8 text-center text-[11px] text-slate-600">
-          Smart Cost Code (SCC) · ตัวเลข KPI จาก snapshot BOQ ล่าสุด · เปิดหน้า BOQ
-          เพื่อรีเฟรชมูลค่า
+          Smart Cost Code (SCC) · KPI จาก snapshot BOQ · เปิดหน้า BOQ เพื่อรีเฟรชมูลค่า
         </p>
       </main>
     </div>

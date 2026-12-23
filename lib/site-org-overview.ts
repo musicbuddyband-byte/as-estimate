@@ -117,11 +117,33 @@ export type ToolBoardRow = {
   locations: { projectName: string; qty: number }[];
 };
 
+export type PersonTaskSample = {
+  taskId: string;
+  title: string;
+  status: string;
+  projectName: string;
+  percent: number;
+  plannedEnd: string | null;
+  overdue: boolean;
+  /** วันเทียบแผน: ลบ = เร็วกว่าแผน, บวก = ช้ากว่าแผน (เมื่อ done) */
+  deltaDays: number | null;
+};
+
 export type PersonStat = {
   name: string;
+  memberId: string;
   daysWorked: number;
+  daysLeave: number;
+  daysSick: number;
+  daysHalf: number;
   wageTotal: number;
   taskLinks: number;
+  tasksDone: number;
+  tasksInProgress: number;
+  tasksOverdue: number;
+  /** ค่าเฉลี่ย delta วัน (done ที่มี planned_end) — ลบ=เร็ว บวก=ช้า */
+  avgDeltaDays: number | null;
+  tasks: PersonTaskSample[];
 };
 
 export type OrgOverviewBundle = {
@@ -135,6 +157,9 @@ export type OrgOverviewBundle = {
     event_type: string;
     event_date: string | null;
     detail: string | null;
+    amount?: number;
+    recorded_by_name?: string | null;
+    recorded_by_email?: string | null;
   }[];
   tools: ToolBoardRow[];
   totals: {
@@ -238,7 +263,9 @@ export async function fetchOrgOverview(
     await Promise.all([
       supabase
         .from("project_tasks")
-        .select("id, project_id, status, percent, planned_end, milestone_id, title")
+        .select(
+          "id, project_id, status, percent, planned_end, milestone_id, title, assignee_member_id, updated_at"
+        )
         .in("project_id", ids),
       supabase
         .from("project_cash_entries")
@@ -252,23 +279,36 @@ export async function fetchOrgOverview(
         .in("project_id", ids),
       supabase
         .from("project_site_events")
-        .select("id, project_id, title, event_type, event_date, detail")
+        .select(
+          "id, project_id, title, event_type, event_date, detail, amount, recorded_by_name, recorded_by_email"
+        )
         .in("project_id", ids)
         .gte("event_date", from)
         .lte("event_date", to)
         .order("event_date", { ascending: false })
-        .limit(80),
+        .limit(200),
       supabase
         .from("crew_time_entries")
-        .select("id, member_id, project_id, amount, work_date, status")
+        .select("id, member_id, project_id, amount, work_date, status, note")
         .in("project_id", ids)
         .gte("work_date", from)
         .lte("work_date", to),
       supabase
         .from("crew_time_tasks")
         .select("time_entry_id, project_id, task_id")
-        .limit(2000),
+        .limit(3000),
     ]);
+
+  let leaveRes: { data: unknown[] | null } = { data: [] };
+  try {
+    leaveRes = await supabase
+      .from("crew_leave_requests")
+      .select("member_id, project_id, date_from, date_to, leave_type, status")
+      .in("project_id", ids)
+      .eq("status", "approved");
+  } catch {
+    leaveRes = { data: [] };
+  }
 
   const tasks = (tasksRes.data || []) as {
     id: string;
@@ -278,6 +318,16 @@ export async function fetchOrgOverview(
     planned_end: string | null;
     milestone_id: string | null;
     title?: string;
+    assignee_member_id?: string | null;
+    updated_at?: string | null;
+  }[];
+  const leaves = (leaveRes.data || []) as {
+    member_id: string;
+    project_id: string;
+    date_from: string;
+    date_to: string;
+    leave_type: string;
+    status: string;
   }[];
 
   const [msRes, allocRes, boqRes, actualsRes, movRes, entriesRes, toolsBoard] =
@@ -441,6 +491,9 @@ export async function fetchOrgOverview(
     event_type: string;
     event_date: string | null;
     detail: string | null;
+    amount?: number;
+    recorded_by_name?: string | null;
+    recorded_by_email?: string | null;
   }[];
   const times = (timeRes.data || []) as {
     id: string;
@@ -459,15 +512,105 @@ export async function fetchOrgOverview(
   const nameMap: Record<string, string> = {};
   for (const p of projectList) nameMap[p.id] = p.name;
 
-  const memberIds = Array.from(new Set(times.map((t) => t.member_id)));
+  // รวม member จากบันทึกเวลา + ผู้รับมอบหมายงาน
+  const memberIds = Array.from(
+    new Set([
+      ...times.map((t) => t.member_id).filter(Boolean),
+      ...tasks
+        .map((t) => t.assignee_member_id)
+        .filter((x): x is string => !!x),
+    ])
+  );
+
+  const looksLikeId = (n: string | null | undefined) => {
+    const v = String(n || "").trim();
+    if (!v) return true;
+    // uuid หรือเศษ uuid
+    if (/^[0-9a-f]{8}(-[0-9a-f]{4}){0,4}$/i.test(v)) return true;
+    if (/^[0-9a-f]{8,}$/i.test(v) && v.length <= 36) return true;
+    return false;
+  };
+
   const memberName: Record<string, string> = {};
   if (memberIds.length) {
     const { data: mems } = await supabase
       .from("crew_members")
-      .select("id, name")
+      .select("id, name, org_person_id, user_id")
       .in("id", memberIds);
+
+    const orgPersonIds = Array.from(
+      new Set(
+        (mems || [])
+          .map((m) => (m as { org_person_id?: string | null }).org_person_id)
+          .filter((x): x is string => !!x)
+      )
+    );
+    const userIds = Array.from(
+      new Set(
+        (mems || [])
+          .map((m) => (m as { user_id?: string | null }).user_id)
+          .filter((x): x is string => !!x)
+      )
+    );
+
+    const orgPersonName: Record<string, string> = {};
+    if (orgPersonIds.length) {
+      const { data: ops } = await supabase
+        .from("org_people")
+        .select("id, name, email")
+        .in("id", orgPersonIds);
+      for (const o of ops || []) {
+        const row = o as { id: string; name?: string; email?: string | null };
+        const nm = (row.name || "").trim();
+        orgPersonName[row.id] =
+          nm && !looksLikeId(nm)
+            ? nm
+            : (row.email || "").split("@")[0] || nm || row.id.slice(0, 8);
+      }
+    }
+
+    // เผื่อ org_people ของบริษัท (ชื่อลงทะเบียน) แมปด้วย email/user ภายหลัง
+    const profileName: Record<string, string> = {};
+    if (userIds.length) {
+      const { data: profs } = await supabase
+        .from("profiles")
+        .select("id, full_name, email")
+        .in("id", userIds);
+      for (const pr of profs || []) {
+        const row = pr as {
+          id: string;
+          full_name?: string | null;
+          email?: string | null;
+        };
+        const nm = (row.full_name || "").trim();
+        profileName[row.id] =
+          nm && !looksLikeId(nm)
+            ? nm
+            : (row.email || "").split("@")[0] || row.id.slice(0, 8);
+      }
+    }
+
     for (const m of mems || []) {
-      memberName[(m as { id: string }).id] = (m as { name: string }).name;
+      const row = m as {
+        id: string;
+        name?: string | null;
+        org_person_id?: string | null;
+        user_id?: string | null;
+      };
+      const raw = (row.name || "").trim();
+      let resolved = raw && !looksLikeId(raw) ? raw : "";
+      if (!resolved && row.org_person_id && orgPersonName[row.org_person_id]) {
+        resolved = orgPersonName[row.org_person_id];
+      }
+      if (!resolved && row.user_id && profileName[row.user_id]) {
+        resolved = profileName[row.user_id];
+      }
+      memberName[row.id] = resolved || raw || row.id.slice(0, 8);
+    }
+
+    // member_id ใน time entry ที่หา crew ไม่เจอ — ลองไม่ทับ
+    for (const id of memberIds) {
+      if (!memberName[id]) memberName[id] = id.slice(0, 8);
     }
   }
 
@@ -767,32 +910,180 @@ export async function fetchOrgOverview(
           )
         : rows.filter((r) => r.delivery_status === stFilter);
 
-  const personMap = new Map<string, PersonStat>();
+  const emptyPerson = (name: string, memberId: string): PersonStat => ({
+    name,
+    memberId,
+    daysWorked: 0,
+    daysLeave: 0,
+    daysSick: 0,
+    daysHalf: 0,
+    wageTotal: 0,
+    taskLinks: 0,
+    tasksDone: 0,
+    tasksInProgress: 0,
+    tasksOverdue: 0,
+    avgDeltaDays: null,
+    tasks: [],
+  });
+
+  const personMap = new Map<string, PersonStat>(); // key = member_id
+  const ensure = (memberId: string) => {
+    let cur = personMap.get(memberId);
+    if (!cur) {
+      cur = emptyPerson(memberName[memberId] || memberId.slice(0, 8), memberId);
+      personMap.set(memberId, cur);
+    }
+    return cur;
+  };
+
   for (const t of times) {
-    if (t.status === "leave") continue;
-    const name = memberName[t.member_id] || t.member_id.slice(0, 8);
-    const cur = personMap.get(name) || {
-      name,
-      daysWorked: 0,
-      wageTotal: 0,
-      taskLinks: 0,
-    };
-    cur.daysWorked += 1;
+    const cur = ensure(t.member_id);
+    const st = String(t.status || "").toLowerCase();
+    const note = String((t as { note?: string }).note || "").toLowerCase();
+    if (st === "leave") {
+      cur.daysLeave += 1;
+      if (note.includes("ป่วย") || note.includes("sick")) cur.daysSick += 1;
+      continue;
+    }
+    if (st === "half") {
+      cur.daysHalf += 1;
+      cur.daysWorked += 0.5;
+    } else {
+      // present / overtime
+      cur.daysWorked += 1;
+    }
     cur.wageTotal += Number(t.amount || 0);
-    personMap.set(name, cur);
   }
+
+  // วันลาจากคำขอที่อนุมัติแล้ว (นับเฉพาะวันที่ทับช่วง from–to)
+  const dayMs = 86400000;
+  const fromT = new Date(from + "T00:00:00").getTime();
+  const toT = new Date(to + "T00:00:00").getTime();
+  for (const lv of leaves) {
+    const cur = ensure(lv.member_id);
+    const a = new Date(lv.date_from + "T00:00:00").getTime();
+    const b = new Date(lv.date_to + "T00:00:00").getTime();
+    if (Number.isNaN(a) || Number.isNaN(b)) continue;
+    const start = Math.max(a, fromT);
+    const end = Math.min(b, toT);
+    if (end < start) continue;
+    const days = Math.floor((end - start) / dayMs) + 1;
+    const lt = String(lv.leave_type || "").toLowerCase();
+    if (lt.includes("sick") || lt.includes("ป่วย")) {
+      cur.daysSick += days;
+    }
+    cur.daysLeave += days;
+  }
+
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const today = new Date().toISOString().slice(0, 10);
+
   const entryIds = new Set(times.map((t) => t.id));
+  const entryMember = new Map(times.map((t) => [t.id, t.member_id]));
+  // งานที่ผูกผ่าน crew_time_tasks ในช่วงนี้
+  const linkedTaskByMember = new Map<string, Set<string>>();
   for (const tt of timeTasks) {
     if (!entryIds.has(tt.time_entry_id)) continue;
-    // count task links per entry's member via times
-    const ent = times.find((x) => x.id === tt.time_entry_id);
-    if (!ent) continue;
-    const name = memberName[ent.member_id] || ent.member_id.slice(0, 8);
-    const cur = personMap.get(name);
-    if (cur) cur.taskLinks += 1;
+    const mid = entryMember.get(tt.time_entry_id);
+    if (!mid) continue;
+    const cur = ensure(mid);
+    cur.taskLinks += 1;
+    if (!linkedTaskByMember.has(mid)) linkedTaskByMember.set(mid, new Set());
+    linkedTaskByMember.get(mid)!.add(tt.task_id);
   }
+
+  // รวมงานจาก assignee_member_id + งานที่ลิงก์เวลา
+  for (const [mid, set] of linkedTaskByMember) {
+    for (const tid of set) {
+      const task = taskById.get(tid);
+      if (!task) continue;
+      const cur = ensure(mid);
+      const st = task.status;
+      const overdue =
+        st !== "done" &&
+        st !== "cancelled" &&
+        !!task.planned_end &&
+        task.planned_end < today;
+      let delta: number | null = null;
+      if (st === "done" && task.planned_end) {
+        const doneDay = (task.updated_at || "").slice(0, 10) || today;
+        const pe = new Date(task.planned_end + "T00:00:00").getTime();
+        const de = new Date(doneDay + "T00:00:00").getTime();
+        if (!Number.isNaN(pe) && !Number.isNaN(de)) {
+          delta = Math.round((de - pe) / dayMs);
+        }
+      }
+      if (st === "done") cur.tasksDone += 1;
+      else if (st === "in_progress" || st === "todo" || st === "blocked") {
+        cur.tasksInProgress += 1;
+      }
+      if (overdue) cur.tasksOverdue += 1;
+      cur.tasks.push({
+        taskId: task.id,
+        title: task.title || "งานไม่มีชื่อ",
+        status: st,
+        projectName: nameMap[task.project_id] || task.project_id.slice(0, 8),
+        percent: Number(task.percent || 0),
+        plannedEnd: task.planned_end,
+        overdue,
+        deltaDays: delta,
+      });
+    }
+  }
+
+  // งานที่ assign ให้สมาชิกโดยตรง (แม้ยังไม่ลิงก์เวลา)
+  for (const task of tasks) {
+    const mid = task.assignee_member_id;
+    if (!mid) continue;
+    if (linkedTaskByMember.get(mid)?.has(task.id)) continue;
+    const cur = ensure(mid);
+    const st = task.status;
+    if (st === "cancelled") continue;
+    const overdue =
+      st !== "done" && !!task.planned_end && task.planned_end < today;
+    let delta: number | null = null;
+    if (st === "done" && task.planned_end) {
+      const doneDay = (task.updated_at || "").slice(0, 10) || today;
+      const pe = new Date(task.planned_end + "T00:00:00").getTime();
+      const de = new Date(doneDay + "T00:00:00").getTime();
+      if (!Number.isNaN(pe) && !Number.isNaN(de)) {
+        delta = Math.round((de - pe) / dayMs);
+      }
+    }
+    if (st === "done") cur.tasksDone += 1;
+    else cur.tasksInProgress += 1;
+    if (overdue) cur.tasksOverdue += 1;
+    cur.tasks.push({
+      taskId: task.id,
+      title: task.title || "งานไม่มีชื่อ",
+      status: st,
+      projectName: nameMap[task.project_id] || task.project_id.slice(0, 8),
+      percent: Number(task.percent || 0),
+      plannedEnd: task.planned_end,
+      overdue,
+      deltaDays: delta,
+    });
+  }
+
+  for (const cur of personMap.values()) {
+    const deltas = cur.tasks
+      .map((x) => x.deltaDays)
+      .filter((d): d is number => d != null);
+    cur.avgDeltaDays =
+      deltas.length === 0
+        ? null
+        : Math.round((deltas.reduce((a, b) => a + b, 0) / deltas.length) * 10) / 10;
+    // เรียงงาน: ค้าง/ล่าช้าก่อน แล้วค่อย done
+    cur.tasks.sort((a, b) => {
+      if (a.overdue !== b.overdue) return a.overdue ? -1 : 1;
+      if (a.status === "done" && b.status !== "done") return 1;
+      if (b.status === "done" && a.status !== "done") return -1;
+      return a.title.localeCompare(b.title, "th");
+    });
+  }
+
   const persons = Array.from(personMap.values()).sort(
-    (a, b) => b.daysWorked - a.daysWorked
+    (a, b) => b.daysWorked - a.daysWorked || b.tasksDone - a.tasksDone
   );
 
   const events = eventsRaw.map((e) => ({

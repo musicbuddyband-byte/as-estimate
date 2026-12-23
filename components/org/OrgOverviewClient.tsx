@@ -14,6 +14,7 @@ import {
   DELIVERY_LABEL,
   type OrgOverviewBundle,
 } from "@/lib/site-org-overview";
+import { EVENT_TYPE_LABEL } from "@/lib/site-ops";
 import { fetchMyOrganizations } from "@/lib/site-org-access";
 import { isOrgMoneyAdmin, fetchMyOrgRole } from "@/lib/site-crew";
 
@@ -59,6 +60,8 @@ export default function OrgOverviewClient() {
     "milestones" | "finance" | "boq" | "stock" | "events"
   >("boq");
   const [boqMsg, setBoqMsg] = useState("");
+  /** กรองผลงานบุคคล: "all" | memberId */
+  const [personFilter, setPersonFilter] = useState<string>("all");
 
   useEffect(() => {
     void (async () => {
@@ -169,6 +172,127 @@ export default function OrgOverviewClient() {
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
+      <script>window.onload=()=>window.print()</script>
+      </body></html>`);
+    w.document.close();
+  };
+
+  const printPersonReport = (memberId?: string) => {
+    if (!data) return;
+    const list =
+      memberId && memberId !== "all"
+        ? data.persons.filter((pe) => pe.memberId === memberId)
+        : data.persons;
+    if (!list.length) {
+      setMsg("ไม่มีข้อมูลผลงานบุคคลในช่วงนี้");
+      return;
+    }
+    const w = window.open("", "_blank");
+    if (!w) {
+      setMsg("เบราว์เซอร์บล็อกป๊อปอัป — อนุญาตแล้วกดใหม่");
+      return;
+    }
+    const statusTh = (st: string) =>
+      st === "done"
+        ? "สำเร็จ"
+        : st === "in_progress"
+          ? "กำลังทำ"
+          : st === "blocked"
+            ? "ติดขัด"
+            : st === "todo"
+              ? "รอทำ"
+              : st;
+
+    const blocks = list
+      .map((pe) => {
+        const pace =
+          pe.avgDeltaDays == null
+            ? "—"
+            : pe.avgDeltaDays < -0.5
+              ? `เร็วกว่าแผน ~${Math.abs(pe.avgDeltaDays)} วัน`
+              : pe.avgDeltaDays > 0.5
+                ? `ช้ากว่าแผน ~${pe.avgDeltaDays} วัน`
+                : "ตามแผนโดยประมาณ";
+        const tasks = (pe.tasks || [])
+          .map(
+            (tk) => `<tr>
+              <td>${tk.title.replace(/</g, "&lt;")}</td>
+              <td>${(tk.projectName || "").replace(/</g, "&lt;")}</td>
+              <td>${statusTh(tk.status)}${tk.percent ? ` ${Math.round(tk.percent)}%` : ""}</td>
+              <td>${tk.plannedEnd || "—"}</td>
+              <td>${
+                tk.overdue
+                  ? "เลยแผน"
+                  : tk.deltaDays != null
+                    ? tk.deltaDays > 0
+                      ? `ช้า ${tk.deltaDays} วัน`
+                      : tk.deltaDays < 0
+                        ? `เร็ว ${Math.abs(tk.deltaDays)} วัน`
+                        : "ตรงแผน"
+                    : "—"
+              }</td>
+            </tr>`
+          )
+          .join("");
+        return `
+        <section class="person">
+          <h2>${pe.name.replace(/</g, "&lt;")}</h2>
+          <div class="meta">เทียบแผน: ${pace}</div>
+          <div class="kpis">
+            <div class="kpi">วันทำงาน<b>${pe.daysWorked}</b></div>
+            <div class="kpi">ครึ่งวัน<b>${pe.daysHalf || 0}</b></div>
+            <div class="kpi">ลา<b>${pe.daysLeave || 0}</b></div>
+            <div class="kpi">ป่วย<b>${pe.daysSick || 0}</b></div>
+            <div class="kpi">สำเร็จ<b>${pe.tasksDone || 0}</b></div>
+            <div class="kpi">ดำเนินการ<b>${pe.tasksInProgress || 0}</b></div>
+            <div class="kpi">ล่าช้า<b>${pe.tasksOverdue || 0}</b></div>
+            <div class="kpi">คิดงานเอง<b>${pe.taskLinks || 0}</b></div>
+            ${
+              isAdmin
+                ? `<div class="kpi">ค่าแรงช่วงนี้<b>฿${baht(pe.wageTotal)}</b></div>`
+                : ""
+            }
+          </div>
+          ${
+            tasks
+              ? `<table>
+            <thead><tr>
+              <th>ชื่องาน</th><th>โปรเจกต์</th><th>สถานะ</th><th>แผนสิ้นสุด</th><th>เทียบแผน</th>
+            </tr></thead>
+            <tbody>${tasks}</tbody>
+          </table>`
+              : `<p class="empty">ยังไม่มีรายชื่องานผูกในช่วงนี้</p>`
+          }
+        </section>`;
+      })
+      .join("");
+
+    const title =
+      list.length === 1
+        ? `ผลงานบุคคล — ${list[0].name}`
+        : `ผลงานบุคคล — ทุกคน (${list.length} คน)`;
+
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/>
+      <title>${title.replace(/</g, "")}</title>
+      <style>
+        body{font-family:system-ui,sans-serif;padding:24px;color:#111}
+        h1{font-size:18px;margin:0 0 4px}
+        h2{font-size:15px;margin:0 0 4px;border-bottom:1px solid #ddd;padding-bottom:4px}
+        .sub{color:#666;font-size:12px;margin-bottom:16px}
+        .person{margin-bottom:28px;page-break-inside:avoid}
+        .meta{font-size:12px;color:#444;margin-bottom:8px}
+        .kpis{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+        .kpi{border:1px solid #e5e5e5;padding:8px 10px;border-radius:8px;min-width:88px;font-size:11px;color:#555}
+        .kpi b{display:block;font-size:15px;color:#111;margin-top:2px}
+        table{width:100%;border-collapse:collapse;font-size:11px;margin-top:4px}
+        th,td{border:1px solid #ddd;padding:5px 7px;text-align:left;vertical-align:top}
+        th{background:#f5f5f5}
+        .empty{font-size:12px;color:#888}
+        @media print{body{padding:12px}}
+      </style></head><body>
+      <h1>${title.replace(/</g, "")}</h1>
+      <div class="sub">${orgName || "บริษัท"} · ช่วง ${from} ถึง ${to} · พิมพ์ ${new Date().toLocaleString("th-TH")}</div>
+      ${blocks}
       <script>window.onload=()=>window.print()</script>
       </body></html>`);
     w.document.close();
@@ -1018,33 +1142,65 @@ export default function OrgOverviewClient() {
                 {detailTab === "events" && (
                 <div>
                   <div className="text-xs font-medium text-slate-300 mb-2">
-                    เหตุการณ์ในช่วงที่เลือก · โปรเจกต์นี้
+                    เหตุการณ์ในช่วงที่เลือก · โปรเจกต์นี้ (จัดกลุ่มตามประเภท)
                   </div>
                   {data.events.filter((e) => e.project_id === p.id).length ===
                   0 ? (
                     <p className="text-[11px] text-slate-500">ไม่มีเหตุการณ์</p>
                   ) : (
-                    <ul className="space-y-2 max-h-64 overflow-y-auto">
-                      {data.events
-                        .filter((e) => e.project_id === p.id)
-                        .map((e) => (
-                          <li
-                            key={e.id}
-                            className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px]"
-                          >
-                            <div className="flex justify-between gap-2">
-                              <span className="text-slate-200">{e.title}</span>
-                              <span className="text-slate-600 shrink-0">
-                                {e.event_date || "—"}
-                              </span>
+                    <div className="max-h-80 space-y-3 overflow-y-auto">
+                      {(() => {
+                        const listAll = data.events.filter((e) => e.project_id === p.id);
+                        const order = Object.keys(EVENT_TYPE_LABEL);
+                        const groups = new Map<string, typeof listAll>();
+                        for (const ev of listAll) {
+                          const k = ev.event_type || "note";
+                          if (!groups.has(k)) groups.set(k, []);
+                          groups.get(k)!.push(ev);
+                        }
+                        const keys = [
+                          ...order.filter((k) => groups.has(k)),
+                          ...Array.from(groups.keys()).filter((k) => !order.includes(k)),
+                        ];
+                        return keys.map((k) => {
+                          const list = groups.get(k) || [];
+                          const label = EVENT_TYPE_LABEL[k] || k;
+                          return (
+                            <div key={k} className="rounded-xl border border-white/10 bg-white/[0.03]">
+                              <div className="flex items-center justify-between border-b border-white/5 px-3 py-1.5">
+                                <span className="text-[11px] font-semibold text-slate-200">
+                                  {label}
+                                </span>
+                                <span className="text-[10px] text-slate-500">{list.length}</span>
+                              </div>
+                              <ul className="divide-y divide-white/5">
+                                {list.map((e) => (
+                                  <li key={e.id} className="px-3 py-2 text-[11px]">
+                                    <div className="flex justify-between gap-2">
+                                      <span className="text-slate-100">{e.title}</span>
+                                      <span className="shrink-0 text-slate-600">
+                                        {e.event_date || "—"}
+                                      </span>
+                                    </div>
+                                    <div className="text-[10px] text-slate-500">
+                                      {e.recorded_by_name || e.recorded_by_email || ""}
+                                      {e.amount && Number(e.amount) > 0
+                                        ? ` · ฿${baht(Number(e.amount))}`
+                                        : ""}
+                                    </div>
+                                    {e.detail ? (
+                                      <p className="mt-1 whitespace-pre-wrap text-slate-300">
+                                        {e.detail}
+                                      </p>
+                                    ) : null}
+                                  </li>
+                                ))}
+                              </ul>
                             </div>
-                            <div className="text-slate-500">
-                              {e.event_type}
-                              {e.detail ? ` · ${e.detail.slice(0, 120)}` : ""}
-                            </div>
-                          </li>
-                        ))}
-                    </ul>
+                          );
+                        });
+                      })()}
+                    </div>
                   )}
                 </div>
                 )}
@@ -1087,48 +1243,257 @@ export default function OrgOverviewClient() {
           </div>
 
           {/* ผลงานคน */}
-          <div className="grid md:grid-cols-2 gap-4">
+          <div className="space-y-4">
             <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-4">
-              <div className="text-sm font-medium text-slate-200 mb-3">
-                ผลงานบุคคล (ช่วงที่เลือก)
+              <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <div className="text-sm font-medium text-slate-200">
+                    ผลงานบุคคล (ช่วงที่เลือก)
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    วันทำงาน · ลา · งานที่รับ · สำเร็จ/ค้าง · เทียบแผน
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    className="h-8 rounded-lg border border-white/15 bg-slate-950 px-2 text-xs text-slate-200"
+                    value={personFilter}
+                    onChange={(e) => setPersonFilter(e.target.value)}
+                    disabled={!data.persons.length}
+                  >
+                    <option value="all">ทุกคน ({data.persons.length})</option>
+                    {data.persons.map((pe) => (
+                      <option key={pe.memberId || pe.name} value={pe.memberId}>
+                        {pe.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="h-8 rounded-lg bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+                    disabled={!data.persons.length}
+                    onClick={() => printPersonReport(personFilter)}
+                  >
+                    พิมพ์ / PDF
+                    {personFilter === "all" ? " (ทุกคน)" : " (คนที่เลือก)"}
+                  </button>
+                </div>
               </div>
               {data.persons.length === 0 ? (
                 <p className="text-xs text-slate-500">ยังไม่มีบันทึกเข้างานในช่วงนี้</p>
               ) : (
-                <ul className="space-y-2 max-h-64 overflow-y-auto">
-                  {data.persons.map((pe) => (
-                    <li
-                      key={pe.name}
-                      className="flex justify-between text-xs border-b border-white/5 pb-1.5"
-                    >
-                      <span className="text-slate-200">{pe.name}</span>
-                      <span className="text-slate-500">
-                        {pe.daysWorked} วัน · To-do {pe.taskLinks}
-                        {isAdmin ? ` · ฿${baht(pe.wageTotal)}` : ""}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                <div className="space-y-3 max-h-[28rem] overflow-y-auto pr-1">
+                  {(personFilter === "all"
+                    ? data.persons
+                    : data.persons.filter((pe) => pe.memberId === personFilter)
+                  ).map((pe) => {
+                    const pace =
+                      pe.avgDeltaDays == null
+                        ? null
+                        : pe.avgDeltaDays < -0.5
+                          ? { label: `เร็วกว่าแผน ~${Math.abs(pe.avgDeltaDays)} วัน`, cls: "text-emerald-300" }
+                          : pe.avgDeltaDays > 0.5
+                            ? { label: `ช้ากว่าแผน ~${pe.avgDeltaDays} วัน`, cls: "text-rose-300" }
+                            : { label: "ตามแผนโดยประมาณ", cls: "text-sky-300" };
+                    return (
+                      <div
+                        key={pe.memberId || pe.name}
+                        className="rounded-xl border border-white/10 bg-slate-950/50 p-3"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-semibold text-white">{pe.name}</p>
+                            {pace && (
+                              <p className={`text-[11px] ${pace.cls}`}>{pace.label}</p>
+                            )}
+                          </div>
+                          {isAdmin && (
+                            <p className="text-xs tabular-nums text-amber-200/90">
+                              ฿{baht(pe.wageTotal)}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
+                          <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-200">
+                            ทำงาน {pe.daysWorked} วัน
+                          </span>
+                          {pe.daysHalf > 0 && (
+                            <span className="rounded-full border border-slate-600 bg-slate-800 px-2 py-0.5 text-slate-300">
+                              ครึ่งวัน {pe.daysHalf}
+                            </span>
+                          )}
+                          <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-amber-200">
+                            ลา {pe.daysLeave} วัน
+                          </span>
+                          <span className="rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-rose-200">
+                            ป่วย {pe.daysSick} วัน
+                          </span>
+                          <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-200">
+                            สำเร็จ {pe.tasksDone}
+                          </span>
+                          <span className="rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-violet-200">
+                            ดำเนินการ {pe.tasksInProgress}
+                          </span>
+                          {pe.tasksOverdue > 0 && (
+                            <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-rose-300">
+                              ล่าช้า {pe.tasksOverdue}
+                            </span>
+                          )}
+                          <span className="rounded-full border border-slate-600 bg-slate-800 px-2 py-0.5 text-slate-400">
+                            คิดงานเอง {pe.taskLinks}
+                          </span>
+                        </div>
+
+                        {pe.tasks.length > 0 ? (
+                          <ul className="mt-2 space-y-1.5 border-t border-white/5 pt-2">
+                            {pe.tasks.slice(0, 12).map((tk) => (
+                              <li key={tk.taskId} className="text-[11px]">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span
+                                    className={
+                                      tk.overdue
+                                        ? "font-medium text-rose-300"
+                                        : tk.status === "done"
+                                          ? "text-emerald-300"
+                                          : "text-slate-200"
+                                    }
+                                  >
+                                    {tk.title}
+                                  </span>
+                                  <span className="text-slate-600">·</span>
+                                  <span className="text-slate-500">{tk.projectName}</span>
+                                  <span className="text-slate-600">·</span>
+                                  <span className="text-slate-500">
+                                    {tk.status === "done"
+                                      ? "สำเร็จ"
+                                      : tk.status === "in_progress"
+                                        ? "กำลังทำ"
+                                        : tk.status === "blocked"
+                                          ? "ติดขัด"
+                                          : tk.status}
+                                    {tk.percent ? ` ${Math.round(tk.percent)}%` : ""}
+                                  </span>
+                                  {tk.overdue && (
+                                    <span className="rounded bg-rose-500/20 px-1 text-[10px] text-rose-300">
+                                      เลยแผน
+                                    </span>
+                                  )}
+                                  {tk.deltaDays != null && tk.status === "done" && (
+                                    <span
+                                      className={
+                                        tk.deltaDays > 0
+                                          ? "text-rose-400"
+                                          : tk.deltaDays < 0
+                                            ? "text-emerald-400"
+                                            : "text-slate-500"
+                                      }
+                                    >
+                                      {tk.deltaDays > 0
+                                        ? `ช้า ${tk.deltaDays} วัน`
+                                        : tk.deltaDays < 0
+                                          ? `เร็ว ${Math.abs(tk.deltaDays)} วัน`
+                                          : "ตรงแผน"}
+                                    </span>
+                                  )}
+                                </div>
+                              </li>
+                            ))}
+                            {pe.tasks.length > 12 && (
+                              <li className="text-[10px] text-slate-600">
+                                + อีก {pe.tasks.length - 12} งาน
+                              </li>
+                            )}
+                          </ul>
+                        ) : (
+                          <p className="mt-2 text-[10px] text-slate-600">
+                            ยังไม่มีรายชื่องานผูกในช่วงนี้ — มีแต่บันทึกเวลา
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
 
             <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-4">
-              <div className="text-sm font-medium text-slate-200 mb-3">
-                เหตุการณ์หน้างาน (ช่วงที่เลือก)
+              <div className="mb-3">
+                <div className="text-sm font-medium text-slate-200">
+                  เหตุการณ์หน้างาน (ช่วงที่เลือก)
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  จัดกลุ่มตามประเภท · แสดงเนื้อหาและผู้บันทึก
+                </p>
               </div>
               {data.events.length === 0 ? (
                 <p className="text-xs text-slate-500">ไม่มีเหตุการณ์ในช่วงนี้</p>
               ) : (
-                <ul className="space-y-2 max-h-64 overflow-y-auto">
-                  {data.events.map((ev) => (
-                    <li key={ev.id} className="text-xs border-b border-white/5 pb-1.5">
-                      <div className="text-slate-200">{ev.title}</div>
-                      <div className="text-[10px] text-slate-500">
-                        {ev.event_date} · {ev.project_name} · {ev.event_type}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+                <div className="max-h-[28rem] space-y-4 overflow-y-auto pr-1">
+                  {(() => {
+                    const order = Object.keys(EVENT_TYPE_LABEL);
+                    const groups = new Map<string, typeof data.events>();
+                    for (const ev of data.events) {
+                      const k = ev.event_type || "note";
+                      if (!groups.has(k)) groups.set(k, []);
+                      groups.get(k)!.push(ev);
+                    }
+                    const keys = [
+                      ...order.filter((k) => groups.has(k)),
+                      ...Array.from(groups.keys()).filter((k) => !order.includes(k)),
+                    ];
+                    return keys.map((k) => {
+                      const list = groups.get(k) || [];
+                      const label = EVENT_TYPE_LABEL[k] || k;
+                      return (
+                        <div key={k} className="rounded-xl border border-white/10 bg-slate-950/40">
+                          <div className="flex items-center justify-between border-b border-white/5 px-3 py-2">
+                            <span className="text-xs font-semibold text-slate-100">
+                              {label}
+                            </span>
+                            <span className="rounded-full bg-white/5 px-2 py-0.5 text-[10px] text-slate-400">
+                              {list.length} รายการ
+                            </span>
+                          </div>
+                          <ul className="divide-y divide-white/5">
+                            {list.map((ev) => (
+                              <li key={ev.id} className="px-3 py-2.5 text-[11px]">
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <span className="font-medium text-slate-100">
+                                    {ev.title}
+                                  </span>
+                                  <span className="shrink-0 tabular-nums text-slate-500">
+                                    {ev.event_date || "—"}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 text-[10px] text-slate-500">
+                                  {ev.project_name}
+                                  {ev.recorded_by_name
+                                    ? ` · โดย ${ev.recorded_by_name}`
+                                    : ev.recorded_by_email
+                                      ? ` · ${ev.recorded_by_email}`
+                                      : ""}
+                                  {ev.amount && Number(ev.amount) > 0
+                                    ? ` · ฿${baht(Number(ev.amount))}`
+                                    : ""}
+                                </div>
+                                {ev.detail ? (
+                                  <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-slate-300">
+                                    {ev.detail}
+                                  </p>
+                                ) : (
+                                  <p className="mt-1 text-[10px] text-slate-600">
+                                    ไม่มีรายละเอียดเพิ่มเติม
+                                  </p>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
               )}
             </div>
           </div>
