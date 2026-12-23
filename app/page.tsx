@@ -530,8 +530,14 @@ export default function HomePage() {
             </div>
 
             {/* Quick actions as app tiles */}
-            <div className="grid w-full grid-cols-2 gap-2 sm:w-auto sm:grid-cols-4 lg:max-w-md">
+            <div className="grid w-full grid-cols-2 gap-2 sm:w-auto sm:grid-cols-3 lg:grid-cols-5 lg:max-w-xl">
               {[
+                {
+                  label: "ลำดับใช้งาน",
+                  hint: "Workflow เริ่มต้น",
+                  href: "/guide",
+                  tone: "from-cyan-500/20 to-blue-600/10 border-cyan-500/25 hover:border-cyan-400/40 text-cyan-100",
+                },
                 {
                   label: "ภาพรวมบริษัท",
                   hint: "ประชุมบอร์ด",
@@ -546,7 +552,7 @@ export default function HomePage() {
                 },
                 {
                   label: "เข้างานวันนี้",
-                  hint: "ลงเวลา · ไซต์",
+                  hint: "ลงเวลา · ลา",
                   href: "/attendance",
                   tone: "from-emerald-500/20 to-teal-600/10 border-emerald-500/25 hover:border-emerald-400/40 text-emerald-100",
                 },

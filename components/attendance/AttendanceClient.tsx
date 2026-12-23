@@ -19,7 +19,9 @@ import {
   resolveQrToken,
   todayYmd,
   fetchMyTimeEntryHistory,
+  createLeaveRequest,
   type MyCrewSeat,
+  type LeaveType,
 } from "@/lib/site-crew";
 import { uploadSitePhoto } from "@/lib/site-storage";
 import { createAttendanceTodo } from "@/lib/site-progress";
@@ -65,6 +67,22 @@ export default function AttendanceClient({
   const [newTodoTitle, setNewTodoTitle] = useState("");
   const [newTodoProjectId, setNewTodoProjectId] = useState("");
   const [creatingTodo, setCreatingTodo] = useState(false);
+  const [leaveProjectId, setLeaveProjectId] = useState("");
+  const [leaveType, setLeaveType] = useState<"sick" | "personal" | "other">("sick");
+  const [leaveFrom, setLeaveFrom] = useState("");
+  const [leaveTo, setLeaveTo] = useState("");
+  const [leaveReason, setLeaveReason] = useState("");
+  const [leaveSubmitting, setLeaveSubmitting] = useState(false);
+  const [myLeaves, setMyLeaves] = useState<
+    {
+      id: string;
+      leave_type: string;
+      date_from: string;
+      date_to: string;
+      status: string;
+      reason?: string | null;
+    }[]
+  >([]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -88,6 +106,30 @@ export default function AttendanceClient({
       } catch {
         setHistory([]);
       }
+
+      // คำขอลาของสมาชิกที่ผูกกับ user
+      try {
+        const memberIds = my.map((s) => s.memberId);
+        if (memberIds.length) {
+          const { data: leaves } = await supabase
+            .from("crew_leave_requests")
+            .select("id, leave_type, date_from, date_to, status, reason, member_id")
+            .in("member_id", memberIds)
+            .order("created_at", { ascending: false })
+            .limit(15);
+          setMyLeaves((leaves as typeof myLeaves) || []);
+        } else {
+          setMyLeaves([]);
+        }
+      } catch {
+        setMyLeaves([]);
+      }
+
+      // default leave dates
+      const ymd = todayYmd();
+      setLeaveFrom((prev) => prev || ymd);
+      setLeaveTo((prev) => prev || ymd);
+      setLeaveProjectId((prev) => prev || my[0]?.projectId || "");
 
       // หา entry วันนี้จาก seat ใดก็ได้
       let found: typeof todayEntry = null;
@@ -275,6 +317,36 @@ export default function AttendanceClient({
       await load();
     } catch (e: unknown) {
       setMsg(e instanceof Error ? e.message : "บันทึกไม่สำเร็จ");
+    }
+  };
+
+  const handleLeave = async () => {
+    const seat = seats.find((s) => s.projectId === leaveProjectId);
+    if (!seat) {
+      setMsg("เลือกไซต์สำหรับคำขอลา");
+      return;
+    }
+    if (!leaveFrom || !leaveTo) {
+      setMsg("ระบุช่วงวันที่ลา");
+      return;
+    }
+    setLeaveSubmitting(true);
+    try {
+      await createLeaveRequest({
+        projectId: seat.projectId,
+        memberId: seat.memberId,
+        dateFrom: leaveFrom,
+        dateTo: leaveTo,
+        leaveType: leaveType as LeaveType,
+        reason: leaveReason || undefined,
+      });
+      setMsg("ส่งคำขอลาแล้ว — รอ Admin บริษัทอนุมัติ");
+      setLeaveReason("");
+      await load();
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "ส่งคำขอลาไม่สำเร็จ");
+    } finally {
+      setLeaveSubmitting(false);
     }
   };
 
@@ -568,7 +640,122 @@ export default function AttendanceClient({
         </button>
       </div>
 
-      <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-4 space-y-2">
+      
+      {/* ลาป่วย / ลากิจ */}
+      <div className="rounded-2xl border border-violet-500/25 bg-violet-500/5 p-4 space-y-3">
+        <div>
+          <div className="text-sm font-medium text-violet-100">ลาป่วย / ลากิจ</div>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            ส่งคำขอลา — Admin บริษัทอนุมัติแล้วระบบจะบันทึกสถานะลาในวันที่เลือก (ไม่คิดค่าแรง)
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="col-span-2">
+            <label className="text-[11px] text-slate-400">ไซต์ (ผูกสมาชิก)</label>
+            <select
+              className={input}
+              value={leaveProjectId}
+              onChange={(e) => setLeaveProjectId(e.target.value)}
+            >
+              <option value="">— เลือกไซต์ —</option>
+              {seats.map((s) => (
+                <option key={s.memberId} value={s.projectId}>
+                  {s.projectName || s.projectId.slice(0, 8)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[11px] text-slate-400">ประเภท</label>
+            <select
+              className={input}
+              value={leaveType}
+              onChange={(e) => setLeaveType(e.target.value as "sick" | "personal" | "other")}
+            >
+              <option value="sick">ลาป่วย</option>
+              <option value="personal">ลากิจ</option>
+              <option value="other">อื่น ๆ</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-[11px] text-slate-400">จากวันที่</label>
+            <input
+              type="date"
+              className={input}
+              value={leaveFrom}
+              onChange={(e) => setLeaveFrom(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="text-[11px] text-slate-400">ถึงวันที่</label>
+            <input
+              type="date"
+              className={input}
+              value={leaveTo}
+              onChange={(e) => setLeaveTo(e.target.value)}
+            />
+          </div>
+          <div className="col-span-2">
+            <label className="text-[11px] text-slate-400">เหตุผล (ถ้ามี)</label>
+            <input
+              className={input}
+              value={leaveReason}
+              onChange={(e) => setLeaveReason(e.target.value)}
+              placeholder="เช่น ป่วย / ธุระส่วนตัว"
+            />
+          </div>
+        </div>
+        <button
+          type="button"
+          className="rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
+          disabled={leaveSubmitting || !leaveProjectId}
+          onClick={() => void handleLeave()}
+        >
+          {leaveSubmitting ? "กำลังส่ง..." : "ส่งคำขอลา"}
+        </button>
+        {myLeaves.length > 0 && (
+          <ul className="space-y-1.5 border-t border-white/10 pt-2">
+            <li className="text-[11px] text-slate-500">คำขอล่าสุดของฉัน</li>
+            {myLeaves.map((L) => (
+              <li
+                key={L.id}
+                className="flex flex-wrap items-center justify-between gap-1 rounded-lg border border-white/8 bg-black/20 px-2.5 py-1.5 text-[11px]"
+              >
+                <span className="text-slate-300">
+                  {L.leave_type === "sick"
+                    ? "ลาป่วย"
+                    : L.leave_type === "personal"
+                      ? "ลากิจ"
+                      : "อื่น ๆ"}{" "}
+                  · {L.date_from}
+                  {L.date_to !== L.date_from ? ` → ${L.date_to}` : ""}
+                </span>
+                <span
+                  className={
+                    L.status === "approved"
+                      ? "text-emerald-400"
+                      : L.status === "rejected"
+                        ? "text-rose-400"
+                        : L.status === "cancelled"
+                          ? "text-slate-500"
+                          : "text-amber-300"
+                  }
+                >
+                  {L.status === "pending"
+                    ? "รออนุมัติ"
+                    : L.status === "approved"
+                      ? "อนุมัติแล้ว"
+                      : L.status === "rejected"
+                        ? "ไม่อนุมัติ"
+                        : L.status}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+<div className="rounded-2xl border border-white/10 bg-slate-900/50 p-4 space-y-2">
         <div className="text-sm font-medium text-slate-200">ประวัติเข้างานของฉัน</div>
         {history.length === 0 ? (
           <p className="text-xs text-slate-500">ยังไม่มีรายการ — กดเข้างานแล้วรีเฟรช</p>

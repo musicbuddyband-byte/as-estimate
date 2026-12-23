@@ -368,6 +368,11 @@ export default function AppSidebar({ projectId, projectName }: Props) {
             onClick={() => go("/org-master-std")}
           />
           <NavItem
+            active={isActive("/guide")}
+            label="ลำดับการใช้งาน"
+            onClick={() => go("/guide")}
+          />
+          <NavItem
             active={isActive("/org-overview")}
             label="ภาพรวมบริษัท"
             onClick={() => go("/org-overview")}
@@ -589,7 +594,12 @@ export default function AppSidebar({ projectId, projectName }: Props) {
                   label="เอกสารโครงการ"
                   onClick={() => go(`/projects/${projectId}/docs`)}
                 />
-                
+                <NavItem
+                  indent
+                  active={isActive(`/projects/${projectId}/progress`)}
+                  label="หน้างาน (progress)"
+                  onClick={() => go(`/projects/${projectId}/progress`)}
+                />
               </NavGroup>
             </div>
           </>
