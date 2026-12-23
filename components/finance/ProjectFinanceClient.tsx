@@ -21,6 +21,8 @@ import {
   COST_GROUP_LABEL,
   fetchMilestones,
   fetchCashEntries,
+  fetchCashEntryWageLines,
+  type WageLineDetail,
   fetchAllocations,
   fetchBoqBudgets,
   fetchProjectHead,
@@ -67,7 +69,6 @@ function CashPositionChart({
   planPay,
   planReceive,
   loan,
-  reserve_pay,
   debtOutstanding,
 }: {
   balance: number;
@@ -76,10 +77,9 @@ function CashPositionChart({
   planPay: number;
   planReceive: number;
   loan: number;
-  reserve_pay: number;
   debtOutstanding: number;
 }) {
-  const max = Math.max(balance, income, expense, planPay, planReceive, loan, reserve_pay, debtOutstanding, 1);
+  const max = Math.max(balance, income, expense, planPay, planReceive, loan, debtOutstanding, 1);
   const h = (v: number) => `${Math.max(v > 0 ? 8 : 4, (Math.abs(v) / max) * 120)}px`;
 
   const bars: {
@@ -161,7 +161,7 @@ function CashPositionChart({
       <div className="mt-4 grid grid-cols-2 gap-2 text-[11px]">
         <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
           <div className="text-slate-500">กู้ยืมสะสม</div>
-          <div className="text-orange-300 font-medium">{formatBaht(loan+reserve_pay)}</div>
+          <div className="text-orange-300 font-medium">{formatBaht(loan)}</div>
         </div>
         <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
           <div className="text-slate-500">หนี้สินคงเหลือ</div>
@@ -252,6 +252,9 @@ export default function ProjectFinanceClient({
   const [overheadPct, setOverheadPct] = useState(0);
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [entries, setEntries] = useState<CashEntry[]>([]);
+  const [wageOpenId, setWageOpenId] = useState<string | null>(null);
+  const [wageLines, setWageLines] = useState<WageLineDetail[]>([]);
+  const [wageLoading, setWageLoading] = useState(false);
   const [allocations, setAllocations] = useState<CashAllocation[]>([]);
   const [budgets, setBudgets] = useState<BoqBudget[]>([]);
   const [kpiSnap, setKpiSnap] = useState<BoqKpiSnapshot | null>(null);
@@ -539,6 +542,25 @@ export default function ProjectFinanceClient({
     setEDate(new Date().toISOString().slice(0, 10));
   };
 
+  const toggleWageDetail = async (e: CashEntry) => {
+    if (wageOpenId === e.id) {
+      setWageOpenId(null);
+      setWageLines([]);
+      return;
+    }
+    setWageOpenId(e.id);
+    setWageLoading(true);
+    try {
+      const lines = await fetchCashEntryWageLines(e.id, projectId);
+      setWageLines(lines);
+    } catch (err: unknown) {
+      setMsg(err instanceof Error ? err.message : "โหลดรายละเอียดค่าแรงไม่สำเร็จ");
+      setWageLines([]);
+    } finally {
+      setWageLoading(false);
+    }
+  };
+
   const startEditEntry = (e: CashEntry) => {
     setEditingEid(e.id);
     setEType(e.entry_type);
@@ -649,7 +671,11 @@ export default function ProjectFinanceClient({
 
   const settleEntry = async (e: CashEntry) => {
     const label =
-      e.entry_type === "plan_pay" ? "จ่ายแล้ว" : "รับแล้ว";
+      e.entry_type === "income" ||
+      e.entry_type === "plan_receive" ||
+      e.entry_type === "loan"
+        ? "รับแล้ว"
+        : "จ่ายแล้ว";
     if (!confirm(`ยืนยัน「${label}」สำหรับรายการนี้?`)) return;
     const supabase = createClient();
     const today = new Date().toISOString().slice(0, 10);
@@ -1131,7 +1157,6 @@ export default function ProjectFinanceClient({
               planPay={summary.planPay}
               planReceive={summary.planReceive}
               loan={summary.loan}
-              reserve_pay={summary.reservePay}
               debtOutstanding={summary.debtOutstanding}
             />
             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
@@ -1546,19 +1571,99 @@ export default function ProjectFinanceClient({
                         : ""}
                       {e.category ? ` · ${e.category}` : ""}
                       {linked ? ` · งวด ${milestoneLabel(linked)}` : ""}
+                      {e.note ? ` · ${e.note}` : ""}
                     </div>
+                    {wageOpenId === e.id && (
+                      <div className="mt-2 rounded-xl border border-sky-500/20 bg-sky-500/5 p-2 text-[11px] text-slate-300 space-y-1">
+                        <div className="text-sky-200/90 font-medium">
+                          ที่มาของยอด {formatBaht(e.amount)}
+                        </div>
+                        {wageLoading ? (
+                          <p className="text-slate-500">กำลังโหลด...</p>
+                        ) : wageLines.length === 0 ? (
+                          <p className="text-slate-500">
+                            ไม่พบแถวเข้างานที่ผูกกับรายการนี้ (อาจบันทึกมือ หรือข้อมูลเก่าก่อนผูก finance_entry_id)
+                          </p>
+                        ) : (
+                          <ul className="space-y-1">
+                            {wageLines.map((w, i) => (
+                              <li
+                                key={`${w.work_date}-${w.member_name}-${i}`}
+                                className="flex justify-between gap-2 border-b border-white/5 pb-1"
+                              >
+                                <span>
+                                  {w.work_date} · {w.member_name}
+                                  <span className="block text-[10px] text-slate-500">
+                                    {w.check_in || "—"}–{w.check_out || "—"}
+                                    {w.source === "shared" ? " · ส่วนแบ่งหลายไซต์" : " · เข้างานไซต์นี้"}
+                                    {w.note ? ` · ${w.note}` : ""}
+                                  </span>
+                                </span>
+                                <span className="shrink-0 font-medium text-slate-100">
+                                  {formatBaht(w.amount)}
+                                </span>
+                              </li>
+                            ))}
+                            <li className="flex justify-between pt-1 text-sky-100">
+                              <span>รวมตามรายละเอียด</span>
+                              <span>
+                                {formatBaht(
+                                  wageLines.reduce((s, w) => s + w.amount, 0)
+                                )}
+                              </span>
+                            </li>
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="text-right shrink-0">
                     <div className="font-medium">{formatBaht(e.amount)}</div>
                     <div className="flex gap-2 justify-end mt-0.5">
-                      {isPlan && !e.is_settled && (
+                      {(e.category === "ค่าแรง" ||
+                        (e.note || "").includes("ค่าแรง") ||
+                        (e.title || "").includes("ค่าแรง")) && (
                         <button
                           type="button"
-                          className="text-[10px] text-emerald-300"
+                          className="text-[10px] text-sky-300"
+                          onClick={() => void toggleWageDetail(e)}
+                        >
+                          {wageOpenId === e.id ? "ซ่อนรายละเอียด" : "รายละเอียด"}
+                        </button>
+                      )}
+                      {!e.is_settled &&
+                        (e.entry_type === "expense" ||
+                          e.entry_type === "plan_pay" ||
+                          e.entry_type === "debt_pay" ||
+                          e.entry_type === "reserve_pay") && (
+                        <button
+                          type="button"
+                          className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-500/10"
                           onClick={() => void settleEntry(e)}
                         >
-                          {e.entry_type === "plan_pay" ? "จ่ายแล้ว" : "รับแล้ว"}
+                          จ่ายแล้ว
                         </button>
+                      )}
+                      {!e.is_settled &&
+                        (e.entry_type === "income" ||
+                          e.entry_type === "plan_receive" ||
+                          e.entry_type === "loan") && (
+                        <button
+                          type="button"
+                          className="rounded border border-sky-500/40 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-sky-500/10"
+                          onClick={() => void settleEntry(e)}
+                        >
+                          รับแล้ว
+                        </button>
+                      )}
+                      {e.is_settled && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-slate-400">
+                          {e.entry_type === "income" ||
+                          e.entry_type === "plan_receive" ||
+                          e.entry_type === "loan"
+                            ? "รับแล้ว"
+                            : "จ่ายแล้ว"}
+                        </span>
                       )}
                       <button
                         type="button"

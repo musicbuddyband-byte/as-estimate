@@ -6,6 +6,35 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase";
+import { uploadSitePhoto, removeSitePhotoByUrl } from "@/lib/site-storage";
+import {
+  fetchTimeEntries,
+  upsertTimeEntry,
+  deleteTimeEntry,
+  updateMemberWage,
+  summarizeWages,
+  TIME_STATUS_LABEL,
+  LEAVE_TYPE_LABEL,
+  LEAVE_STATUS_LABEL,
+  fetchLeaveRequests,
+  createLeaveRequest,
+  reviewLeaveRequest,
+  buildWageCsv,
+  downloadCsv,
+  buildWagePrintHtml,
+  pushWagesToFinance,
+  fetchMyOrgRole,
+  isOrgMoneyAdmin,
+  selfClockIn,
+  selfClockOut,
+  linkTimeEntryTask,
+  linkCrewMemberUser,
+  ensureDailyQr,
+  type CrewTimeEntry,
+  type TimeStatus,
+  type LeaveRequest,
+  type LeaveType,
+} from "@/lib/site-crew";
 import { loadUserFeatures, canUse } from "@/lib/features";
 import {
   canUseSiteOps,
@@ -90,10 +119,38 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
   const [tab, setTab] = useState<Tab>("overview");
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
+  const [taskAttachments, setTaskAttachments] = useState<
+    { id: string; task_id: string; file_url: string; file_name?: string | null }[]
+  >([]);
 
   const [meta, setMeta] = useState<SiteProjectMeta | null>(null);
   const [tasks, setTasks] = useState<ProjectTask[]>([]);
   const [crew, setCrew] = useState<CrewMember[]>([]);
+  const [timeEntries, setTimeEntries] = useState<CrewTimeEntry[]>([]);
+  const [leaveReqs, setLeaveReqs] = useState<LeaveRequest[]>([]);
+  const [timeDate, setTimeDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [timeFrom, setTimeFrom] = useState(() => {
+    const d = new Date();
+    d.setDate(1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [timeTo, setTimeTo] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [leaveMemberId, setLeaveMemberId] = useState("");
+  const [leaveFrom, setLeaveFrom] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [leaveTo, setLeaveTo] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [leaveType, setLeaveType] = useState<LeaveType>("personal");
+  const [leaveReason, setLeaveReason] = useState("");
+  const [timeTaskId, setTimeTaskId] = useState("");
+  const [orgRole, setOrgRole] = useState<string | null>(null);
+  const moneyAdmin = isOrgMoneyAdmin(orgRole);
   const [roles, setRoles] = useState<CrewRoleRow[]>([]);
   const [items, setItems] = useState<TaskItem[]>([]);
   const [events, setEvents] = useState<SiteEvent[]>([]);
@@ -167,6 +224,7 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
     orderStatus: true,
     route: true,
     checklist: true,
+    submitter: true,
     evidence: true,
     movements: true,
     note: true,
@@ -224,6 +282,8 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
   const [fOverdueOnly, setFOverdueOnly] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
+  const [milestoneId, setMilestoneId] = useState("");
+  const [milestones, setMilestones] = useState<{ id: string; name: string; sequence: number; amount: number; status: string }[]>([]);
   const [workCategory, setWorkCategory] = useState("โครงสร้าง");
   const [workGroup, setWorkGroup] = useState("");
   const [status, setStatus] = useState<TaskStatus>("todo");
@@ -352,9 +412,32 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
       setStock(st);
       setEvidence(evd);
       setMovements(mov);
+      try {
+        const taskIds = (tlist || []).map((x: { id: string }) => x.id);
+        if (taskIds.length) {
+          const { data: att } = await supabase
+            .from("project_task_attachments")
+            .select("id, task_id, file_url, file_name")
+            .in("task_id", taskIds);
+          setTaskAttachments(
+            (att || []) as {
+              id: string;
+              task_id: string;
+              file_url: string;
+              file_name?: string | null;
+            }[]
+          );
+        } else {
+          setTaskAttachments([]);
+        }
+      } catch {
+        setTaskAttachments([]);
+      }
       const oid = await fetchProjectOrgId(projectId);
       setOrgId(oid);
       if (oid) {
+        const role = await fetchMyOrgRole(oid);
+        setOrgRole(role);
         const [masters, siblings] = await Promise.all([
           fetchOrgMasterItems(oid),
           fetchSiblingProjects(projectId, oid),
@@ -398,7 +481,35 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
     setLoading(false);
   }, [projectId, cRole]);
 
+  const loadTimeEntries = useCallback(async () => {
+    try {
+      const [times, leaves] = await Promise.all([
+        fetchTimeEntries(projectId, timeFrom, timeTo),
+        fetchLeaveRequests(projectId),
+      ]);
+      setTimeEntries(times);
+      setLeaveReqs(leaves);
+    } catch {
+      setTimeEntries([]);
+      setLeaveReqs([]);
+    }
+  }, [projectId, timeFrom, timeTo]);
+
+
+  
   useEffect(() => {
+    void (async () => {
+      const supabase = createClient();
+      const { data } = await supabase
+        .from("project_payment_milestones")
+        .select("id, name, sequence, amount, status")
+        .eq("project_id", projectId)
+        .order("sequence");
+      setMilestones((data as any) || []);
+    })();
+  }, [projectId]);
+
+useEffect(() => {
     const init = async () => {
       const supabase = createClient();
       const {
@@ -504,6 +615,7 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
   const resetTaskForm = () => {
     setEditingId(null);
     setTitle("");
+    setMilestoneId("");
     setWorkCategory("โครงสร้าง");
     setWorkGroup("");
     setStatus("todo");
@@ -530,6 +642,7 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
   const startEdit = (t: ProjectTask) => {
     setEditingId(t.id);
     setTitle(t.title);
+    setMilestoneId((t as { milestone_id?: string }).milestone_id || "");
     setWorkCategory(t.work_category);
     setWorkGroup(t.work_group || "");
     setStatus(t.status);
@@ -579,6 +692,7 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
           : null,
       scheduled_time: scheduledTime.trim() || null,
       quantity_note: quantityNote.trim() || null,
+      milestone_id: milestoneId || null,
       transfer_kind: taskType === "transfer" ? transferKind : null,
       asset_kind:
         taskType === "transfer" || taskType === "material_order"
@@ -989,37 +1103,60 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
   };
 
   const addEvidenceFromFile = async (taskId: string, statusLabel: string, file: File) => {
-    // MVP: อ่านเป็น data URL เก็บใน DB (รูปใหญ่ควรใช้ Storage ภายหลัง)
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(new Error("อ่านไฟล์ไม่สำเร็จ"));
-      reader.readAsDataURL(file);
-    });
-    const supabase = createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    const { error } = await supabase.from("project_task_evidence").insert({
-      project_id: projectId,
-      task_id: taskId,
-      status_label: statusLabel,
-      photo_url: dataUrl,
-      caption: file.name,
-      created_by: user?.id,
-    });
-    if (error) setMsg(error.message);
-    else await reload();
+    try {
+      const { url } = await uploadSitePhoto({
+        projectId,
+        file,
+        folder: "evidence",
+      });
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      const { error } = await supabase.from("project_task_evidence").insert({
+        project_id: projectId,
+        task_id: taskId,
+        status_label: statusLabel,
+        photo_url: url,
+        caption: file.name,
+        created_by: user?.id,
+      });
+      if (error) setMsg(error.message);
+      else {
+        setMsg("อัปโหลดหลักฐานขึ้น Storage แล้ว");
+        await reload();
+      }
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "อัปโหลดหลักฐานไม่สำเร็จ");
+    }
   };
 
   const toggleItem = async (it: TaskItem, photoUrl?: string) => {
     const supabase = createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
     const nextDone = !it.is_done;
+    let doneName: string | null = null;
+    if (nextDone && user) {
+      const { data: prof } = await supabase
+        .from("profiles")
+        .select("full_name, email")
+        .eq("id", user.id)
+        .maybeSingle();
+      doneName =
+        (prof as { full_name?: string } | null)?.full_name ||
+        user.email ||
+        null;
+    }
     const { error } = await supabase
       .from("project_task_items")
       .update({
         is_done: nextDone,
         done_at: nextDone ? new Date().toISOString() : null,
+        done_by: nextDone ? user?.id || null : null,
+        done_by_email: nextDone ? user?.email || null : null,
+        done_by_name: doneName,
         photo_url: photoUrl !== undefined ? photoUrl : it.photo_url,
         updated_at: new Date().toISOString(),
       })
@@ -1177,6 +1314,7 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
       name: cName.trim(),
       role: cRole || "ช่าง/คนงาน",
       phone: cPhone.trim() || null,
+      daily_wage: 0,
       created_by: user?.id,
     });
     if (error) setMsg(error.message);
@@ -1325,26 +1463,29 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
   };
 
   const addMissionShot = async (missionId: string, file: File) => {
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(new Error("อ่านไฟล์ไม่สำเร็จ"));
-      reader.readAsDataURL(file);
-    });
-    const supabase = createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    const { error } = await supabase.from("project_photo_mission_shots").insert({
-      project_id: projectId,
-      mission_id: missionId,
-      photo_url: dataUrl,
-      uploaded_by_email: user?.email || null,
-      created_by: user?.id,
-      taken_at: new Date().toISOString().slice(0, 10),
-    });
-    if (error) setMsg(error.message);
-    else await loadMissions();
+    try {
+      const { url } = await uploadSitePhoto({
+        projectId,
+        file,
+        folder: "missions",
+      });
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      const { error } = await supabase.from("project_photo_mission_shots").insert({
+        mission_id: missionId,
+        photo_url: url,
+        uploaded_by_email: user?.email || null,
+      });
+      if (error) setMsg(error.message);
+      else {
+        setMsg("อัปโหลดรูปภารกิจขึ้น Storage แล้ว");
+        await loadMissions();
+      }
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "อัปโหลดรูปภารกิจไม่สำเร็จ");
+    }
   };
 
   const loadCompareTags = async () => {
@@ -2200,6 +2341,27 @@ ${bodyHtml}
             <div className="sm:col-span-2 lg:col-span-3">
               <label className={label}>ชื่องาน *</label>
               <input className={input} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="เช่น สั่งปูนเทพื้นชั้น 2 · 20 คิว" />
+
+              <label className="block text-xs text-slate-400">
+                งวดรับเงิน (จากเงินโครงการ)
+                <select
+                  className={input}
+                  value={milestoneId}
+                  onChange={(e) => setMilestoneId(e.target.value)}
+                >
+                  <option value="">— ไม่ระบุงวด —</option>
+                  {milestones.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.sequence}. {m.name}
+                      {m.amount ? ` · ฿${Number(m.amount).toLocaleString("th-TH")}` : ""}
+                      {m.status ? ` (${m.status})` : ""}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[10px] text-slate-500">
+                  งานในงวดเดียวกันเฉลี่ย % → ครบ 100% ถือว่าเบิกได้ที่ภาพรวมบริษัท
+                </span>
+              </label>
             </div>
             <div>
               <label className={label}>ประเภทงาน</label>
@@ -2457,6 +2619,11 @@ ${bodyHtml}
                         {t.work_group && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200">{t.work_group}</span>
                         )}
+                        {(t as { milestone_id?: string }).milestone_id && (
+                          <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-200">
+                            งวด: {milestones.find((m) => m.id === (t as { milestone_id?: string }).milestone_id)?.name || "ระบุแล้ว"}
+                          </span>
+                        )}
                         {t.task_type && t.task_type !== "normal" && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200">
                             {TASK_TYPE_LABEL[t.task_type as TaskType] || t.task_type}
@@ -2470,6 +2637,14 @@ ${bodyHtml}
                       </div>
                       <div className="text-xs text-slate-500">
                         {pct(t.percent)}
+                        {(t as { submitted_by_name?: string }).submitted_by_name
+                          ? ` · ส่งโดย ${(t as { submitted_by_name?: string }).submitted_by_name}`
+                          : (t as { submitted_by_email?: string }).submitted_by_email
+                            ? ` · ส่งโดย ${(t as { submitted_by_email?: string }).submitted_by_email}`
+                            : ""}
+                        {(t as { submitted_at?: string }).submitted_at
+                          ? ` · ${new Date(String((t as { submitted_at?: string }).submitted_at)).toLocaleString("th-TH")}`
+                          : ""}
                         {t.quantity_note ? ` · ${t.quantity_note}` : ""}
                         {t.planned_start ? ` · เริ่ม ${t.planned_start}` : ""}
                         {t.planned_end ? ` · กำหนด ${t.planned_end}` : ""}
@@ -2477,7 +2652,119 @@ ${bodyHtml}
                         {t.assignee_name ? ` · รับ ${t.assignee_name}` : ""}
                       </div>
                     </div>
+                    {taskAttachments.filter((a) => a.task_id === t.id).length > 0 && (
+                      <div className="flex flex-wrap gap-2 px-1 pb-1">
+                        {taskAttachments
+                          .filter((a) => a.task_id === t.id)
+                          .map((a) => (
+                            <a
+                              key={a.id}
+                              href={a.file_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              download
+                              className="block"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={a.file_url}
+                                alt={a.file_name || "รูปส่งงาน"}
+                                className="h-16 w-16 rounded-lg object-cover border border-white/15"
+                              />
+                            </a>
+                          ))}
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-1">
+                      {(t.task_type === "normal" ||
+                        t.task_type === "work_plan" ||
+                        t.task_type === "inspection") &&
+                        t.status !== "done" && (
+                          <label className="text-[10px] px-2 py-1 rounded-lg border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/10 cursor-pointer inline-flex items-center gap-1">
+                            ส่งงาน + รูป
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = "";
+                                void (async () => {
+                                  const note =
+                                    prompt("หมายเหตุส่งงาน (ถ้ามี)", "") ?? "";
+                                  const supabase = createClient();
+                                  const {
+                                    data: { user },
+                                  } = await supabase.auth.getUser();
+                                  let displayName = user?.email || "";
+                                  if (user?.id) {
+                                    const { data: prof } = await supabase
+                                      .from("profiles")
+                                      .select("full_name, email")
+                                      .eq("id", user.id)
+                                      .maybeSingle();
+                                    displayName =
+                                      (prof as { full_name?: string } | null)
+                                        ?.full_name ||
+                                      user.email ||
+                                      "";
+                                  }
+                                  let photoUrl: string | null = null;
+                                  if (file) {
+                                    try {
+                                      const up = await uploadSitePhoto({
+                                        projectId,
+                                        file,
+                                        folder: "task-submit",
+                                      });
+                                      photoUrl = up.url;
+                                    } catch (err: unknown) {
+                                      setMsg(
+                                        err instanceof Error
+                                          ? err.message
+                                          : "อัปโหลดรูปไม่สำเร็จ"
+                                      );
+                                      return;
+                                    }
+                                  }
+                                  const { error } = await supabase
+                                    .from("project_tasks")
+                                    .update({
+                                      status: "done",
+                                      percent: 100,
+                                      submitted_at: new Date().toISOString(),
+                                      submitted_by: user?.id || null,
+                                      submitted_by_email: user?.email || null,
+                                      submitted_by_name: displayName || null,
+                                      submit_note: note || null,
+                                      actual_end: new Date()
+                                        .toISOString()
+                                        .slice(0, 10),
+                                      updated_at: new Date().toISOString(),
+                                    })
+                                    .eq("id", t.id);
+                                  if (error) {
+                                    setMsg(error.message);
+                                    return;
+                                  }
+                                  if (photoUrl) {
+                                    await supabase
+                                      .from("project_task_attachments")
+                                      .insert({
+                                        task_id: t.id,
+                                        file_url: photoUrl,
+                                        file_name: file?.name || "submit",
+                                        uploaded_by: user?.id || null,
+                                        uploaded_by_email: user?.email || null,
+                                      });
+                                  }
+                                  setMsg(`ส่งงาน「${t.title}」แล้ว โดย ${displayName}`);
+                                  await reload();
+                                })();
+                              }}
+                            />
+                          </label>
+                        )}
                       {t.task_type === "material_order" &&
                         (["planned", "confirmed", "delivering", "received"] as OrderStatus[]).map((s) => (
                           <button
@@ -2690,7 +2977,19 @@ ${bodyHtml}
                               checked={it.is_done}
                               onChange={() => void toggleItem(it)}
                             />
-                            <span className={it.is_done ? "line-through text-slate-500" : ""}>{it.title}</span>
+                            <span className={it.is_done ? "line-through text-slate-500" : ""}>
+                              {it.title}
+                              {it.is_done && (
+                                <span className="block text-[10px] text-emerald-400/90 no-underline font-normal">
+                                  ✓ {(it as { done_by_name?: string }).done_by_name ||
+                                    (it as { done_by_email?: string }).done_by_email ||
+                                    "—"}
+                                  {(it as { done_at?: string }).done_at
+                                    ? ` · ${new Date(String((it as { done_at?: string }).done_at)).toLocaleString("th-TH")}`
+                                    : ""}
+                                </span>
+                              )}
+                            </span>
                           </label>
                           <button type="button" className="text-[10px] text-sky-300" onClick={() => void attachItemPhoto(it)}>
                             {it.photo_url ? "มีรูป" : "แนบรูป"}
@@ -2762,12 +3061,582 @@ ${bodyHtml}
                   <div className="font-medium">{m.name}</div>
                   <div className="text-xs text-slate-500">{m.role}{m.phone ? ` · ${m.phone}` : ""}</div>
                 </div>
-                <button type="button" className="text-[10px] text-slate-300" onClick={() => void toggleCrew(m)}>
-                  {m.is_active ? "ปิดใช้" : "เปิดใช้"}
-                </button>
+                <div className="flex items-center gap-2">
+                  {moneyAdmin ? (
+                    <>
+                      <input
+                        className={`${input} w-24 text-right`}
+                        type="number"
+                        min={0}
+                        title="ค่าแรง/วัน — เฉพาะ Admin"
+                        defaultValue={Number(m.daily_wage) || 0}
+                        onBlur={(e) => {
+                          const v = Number(e.target.value) || 0;
+                          void updateMemberWage(m.id, v).then(() => reload());
+                        }}
+                      />
+                      <span className="text-[10px] text-slate-500">บาท/วัน</span>
+                    </>
+                  ) : (
+                    <span className="text-[10px] text-slate-500">ค่าแรง — เฉพาะแอดมิน</span>
+                  )}
+                  {moneyAdmin && (
+                    <button type="button" className="text-[10px] text-slate-300" onClick={() => void toggleCrew(m)}>
+                      {m.is_active ? "ปิดใช้" : "เปิดใช้"}
+                    </button>
+                  )}
+                </div>
               </li>
             ))}
           </ul>
+
+          {/* P4 เข้างาน / ค่าแรง */}
+          <div className="rounded-2xl border border-sky-500/25 bg-sky-500/5 p-4 space-y-3">
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <div className="text-sm font-medium text-sky-100">เข้างาน / ค่าแรง (P4)</div>
+                <p className="text-[11px] text-slate-500">
+                  พนักงานใช้หน้า <a className="text-sky-300 underline" href="/attendance">/attendance</a>
+                  {" "}· จัดการรายชื่อ/ผูกอีเมล/เปิดสิทธิ์โปรเจกต์ที่หน้าแรก (Admin) · ไม่ใช้ปุ่มผูกบัญชีแอดมินที่นี่
+                </p>
+                {moneyAdmin && (
+                  <button
+                    type="button"
+                    className="mt-2 text-[11px] text-sky-300 underline"
+                    onClick={() => {
+                      void ensureDailyQr(projectId)
+                        .then((q) => {
+                          const u = `${window.location.origin}/attendance?qr=${encodeURIComponent(q.token)}`;
+                          void navigator.clipboard.writeText(u).catch(() => undefined);
+                          setMsg(`คัดลอกลิงก์เข้างานวันนี้แล้ว (เปิดในมือถือได้): ${u}`);
+                        })
+                        .catch((e: unknown) => {
+                          const m = e instanceof Error ? e.message : "สร้าง QR ไม่สำเร็จ";
+                          setMsg(
+                            m.includes("project_attendance_qr") || m.includes("schema")
+                              ? "ยังไม่มีตาราง QR — รัน sql/phase-site-04d-tasks-attendance.sql ก่อน"
+                              : m
+                          );
+                        });
+                    }}
+                  >
+                    สร้าง/คัดลอก QR เข้างานวันนี้
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2 items-end">
+                <div>
+                  <label className={label}>จาก</label>
+                  <input className={input} type="date" value={timeFrom} onChange={(e) => setTimeFrom(e.target.value)} />
+                </div>
+                <div>
+                  <label className={label}>ถึง</label>
+                  <input className={input} type="date" value={timeTo} onChange={(e) => setTimeTo(e.target.value)} />
+                </div>
+                <button type="button" className={btnGhost} onClick={() => void loadTimeEntries()}>
+                  โหลดช่วง
+                </button>
+              </div>
+            </div>
+
+            {/* ลาเป็นช่วง */}
+            <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 space-y-2">
+              <div className="text-xs font-medium text-amber-100">คำขอลา (ช่วงวัน)</div>
+              <div className="grid sm:grid-cols-6 gap-2 items-end">
+                <div className="sm:col-span-2">
+                  <label className={label}>คน</label>
+                  <select className={input} value={leaveMemberId} onChange={(e) => setLeaveMemberId(e.target.value)}>
+                    <option value="">— เลือก —</option>
+                    {crewActive.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={label}>จาก</label>
+                  <input className={input} type="date" value={leaveFrom} onChange={(e) => setLeaveFrom(e.target.value)} />
+                </div>
+                <div>
+                  <label className={label}>ถึง</label>
+                  <input className={input} type="date" value={leaveTo} onChange={(e) => setLeaveTo(e.target.value)} />
+                </div>
+                <div>
+                  <label className={label}>ประเภท</label>
+                  <select className={input} value={leaveType} onChange={(e) => setLeaveType(e.target.value as LeaveType)}>
+                    {(Object.keys(LEAVE_TYPE_LABEL) as LeaveType[]).map((k) => (
+                      <option key={k} value={k}>{LEAVE_TYPE_LABEL[k]}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    className={btn}
+                    onClick={() => {
+                      if (!leaveMemberId) {
+                        setMsg("เลือกคนก่อน");
+                        return;
+                      }
+                      void createLeaveRequest({
+                        projectId,
+                        memberId: leaveMemberId,
+                        dateFrom: leaveFrom,
+                        dateTo: leaveTo,
+                        leaveType,
+                        reason: leaveReason,
+                      })
+                        .then(() => {
+                          setMsg("ส่งคำขอลาแล้ว");
+                          setLeaveReason("");
+                          return loadTimeEntries();
+                        })
+                        .catch((err: unknown) =>
+                          setMsg(err instanceof Error ? err.message : "ส่งลาไม่สำเร็จ")
+                        );
+                    }}
+                  >
+                    ส่งคำขอ
+                  </button>
+                </div>
+                <div className="sm:col-span-6">
+                  <label className={label}>เหตุผล</label>
+                  <input className={input} value={leaveReason} onChange={(e) => setLeaveReason(e.target.value)} placeholder="ระบุได้" />
+                </div>
+              </div>
+              <ul className="text-[11px] space-y-1 max-h-36 overflow-y-auto">
+                {leaveReqs.slice(0, 15).map((lr) => (
+                  <li key={lr.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 py-1.5">
+                    <div>
+                      <span className="font-medium text-slate-200">{lr.member_name}</span>
+                      <span className="text-slate-500"> · {lr.date_from} → {lr.date_to}</span>
+                      <span className="text-slate-500"> · {LEAVE_TYPE_LABEL[lr.leave_type]}</span>
+                      <span className={`ml-1 ${lr.status === "approved" ? "text-emerald-400" : lr.status === "pending" ? "text-amber-300" : "text-slate-400"}`}>
+                        {LEAVE_STATUS_LABEL[lr.status]}
+                      </span>
+                      {lr.reason ? <div className="text-slate-500">{lr.reason}</div> : null}
+                    </div>
+                    {lr.status === "pending" && moneyAdmin && (
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          className={btnGhost}
+                          onClick={() =>
+                            void reviewLeaveRequest({ id: lr.id, status: "approved", asAdmin: true })
+                              .then(() => {
+                                setMsg("อนุมัติลาแล้ว · บันทึกเข้างานเป็นลา");
+                                return loadTimeEntries();
+                              })
+                              .catch((err: unknown) =>
+                                setMsg(err instanceof Error ? err.message : "อนุมัติไม่สำเร็จ")
+                              )
+                          }
+                        >
+                          อนุมัติ
+                        </button>
+                        <button
+                          type="button"
+                          className="text-[10px] text-rose-300"
+                          onClick={() =>
+                            void reviewLeaveRequest({ id: lr.id, status: "rejected", asAdmin: true })
+                              .then(() => loadTimeEntries())
+                              .catch((err: unknown) =>
+                                setMsg(err instanceof Error ? err.message : "ไม่อนุมัติไม่สำเร็จ")
+                              )
+                          }
+                        >
+                          ไม่อนุมัติ
+                        </button>
+                      </div>
+                    )}
+                    {lr.status === "pending" && !moneyAdmin && (
+                      <span className="text-[10px] text-slate-500">รอแอดมินอนุมัติ</span>
+                    )}
+                  </li>
+                ))}
+                {leaveReqs.length === 0 && (
+                  <li className="text-slate-500">ยังไม่มีคำขอลา</li>
+                )}
+              </ul>
+            </div>
+
+            <div className="rounded-xl border border-white/10 p-3 space-y-2">
+              <div className="text-xs text-slate-400">
+                เข้า–ออกงาน · เวลาล็อกตอนกด · แก้เวลา/ลบได้เฉพาะ Admin · ผูกงานพนักงานเลือกเองได้
+              </div>
+              <div className="flex flex-wrap gap-2 items-end">
+                <div>
+                  <label className={label}>วันที่{moneyAdmin ? "" : " (วันนี้)"}</label>
+                  <input
+                    className={input}
+                    type="date"
+                    value={timeDate}
+                    disabled={!moneyAdmin}
+                    onChange={(e) => setTimeDate(e.target.value)}
+                  />
+                </div>
+                <div className="min-w-[14rem] flex-1">
+                  <label className={label}>
+                    ผูกงานหน้างาน (To-do){moneyAdmin ? " — ค่าเริ่มเมื่อบันทึก" : " — เลือกก่อนกดเข้างาน"}
+                  </label>
+                  <select className={input} value={timeTaskId} onChange={(e) => setTimeTaskId(e.target.value)}>
+                    <option value="">— ไม่ผูก —</option>
+                    {tasks
+                      .filter((t) => t.status !== "done" && t.status !== "cancelled")
+                      .slice(0, 80)
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.title}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+              <div className="overflow-x-auto max-h-72">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left text-[10px] text-slate-500 border-b border-white/10">
+                      <th className="p-1.5">ชื่อ</th>
+                      <th className="p-1.5">เข้า</th>
+                      <th className="p-1.5">ออก</th>
+                      <th className="p-1.5 min-w-[9rem]">งานที่ผูก</th>
+                      {moneyAdmin && <th className="p-1.5">สถานะ</th>}
+                      {moneyAdmin && <th className="p-1.5 text-right">ค่าแรง</th>}
+                      <th className="p-1.5">การทำงาน</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {crewActive.map((m) => {
+                      const existing = timeEntries.find(
+                        (t) => t.member_id === m.id && t.work_date === timeDate
+                      );
+                      return (
+                        <tr key={m.id} className="border-b border-white/5">
+                          <td className="p-1.5">{m.name}</td>
+                          <td className="p-1.5 tabular-nums text-slate-300">
+                            {moneyAdmin ? (
+                              <input
+                                className={input}
+                                type="time"
+                                defaultValue={existing?.check_in || ""}
+                                id={`in-${m.id}`}
+                              />
+                            ) : (
+                              existing?.check_in || "—"
+                            )}
+                          </td>
+                          <td className="p-1.5 tabular-nums text-slate-300">
+                            {moneyAdmin ? (
+                              <input
+                                className={input}
+                                type="time"
+                                defaultValue={existing?.check_out || ""}
+                                id={`out-${m.id}`}
+                              />
+                            ) : (
+                              existing?.check_out || "—"
+                            )}
+                          </td>
+                          <td className="p-1.5">
+                            <div className="flex flex-col gap-1 min-w-[10rem]">
+                              <select
+                                className={input}
+                                id={`task-${m.id}`}
+                                defaultValue={existing?.task_id || timeTaskId || ""}
+                                key={`${m.id}-${existing?.task_id || ""}-${timeDate}`}
+                              >
+                                <option value="">— ไม่ผูก —</option>
+                                {tasks
+                                  .filter((t) => t.status !== "done" && t.status !== "cancelled")
+                                  .slice(0, 80)
+                                  .map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      {t.title}
+                                    </option>
+                                  ))}
+                              </select>
+                              {existing?.id && (
+                                <button
+                                  type="button"
+                                  className="text-[10px] text-sky-300 hover:underline text-left"
+                                  onClick={() => {
+                                    const tid =
+                                      (document.getElementById(`task-${m.id}`) as HTMLSelectElement)
+                                        ?.value || "";
+                                    void linkTimeEntryTask({
+                                      projectId,
+                                      memberId: m.id,
+                                      workDate: timeDate,
+                                      taskId: tid || null,
+                                    })
+                                      .then(() => {
+                                        setMsg(`ผูกงานให้ ${m.name} แล้ว`);
+                                        return loadTimeEntries();
+                                      })
+                                      .catch((err: unknown) =>
+                                        setMsg(err instanceof Error ? err.message : "ผูกงานไม่สำเร็จ")
+                                      );
+                                  }}
+                                >
+                                  บันทึกงานที่ผูก
+                                </button>
+                              )}
+                              {!existing?.id && (
+                                <span className="text-[10px] text-slate-500">กดเข้างานก่อน หรืเลือกงานแล้วเข้างาน</span>
+                              )}
+                            </div>
+                          </td>
+                          {moneyAdmin && (
+                            <td className="p-1.5">
+                              <select
+                                className={input}
+                                defaultValue={existing?.status || "present"}
+                                id={`st-${m.id}`}
+                              >
+                                {(Object.keys(TIME_STATUS_LABEL) as TimeStatus[]).map((k) => (
+                                  <option key={k} value={k}>{TIME_STATUS_LABEL[k]}</option>
+                                ))}
+                              </select>
+                            </td>
+                          )}
+                          {moneyAdmin && (
+                            <td className="p-1.5 text-right tabular-nums text-emerald-300">
+                              {existing
+                                ? existing.amount.toLocaleString("th-TH")
+                                : (Number(m.daily_wage) || 0).toLocaleString("th-TH")}
+                            </td>
+                          )}
+                          <td className="p-1.5">
+                            <div className="flex flex-wrap gap-1">
+                              <button
+                                type="button"
+                                className={btnGhost}
+                                disabled={!!existing?.check_in && !moneyAdmin}
+                                onClick={() => {
+                                  const rowTask =
+                                    (document.getElementById(`task-${m.id}`) as HTMLSelectElement)
+                                      ?.value || timeTaskId || "";
+                                  if (moneyAdmin) {
+                                    const st = (document.getElementById(`st-${m.id}`) as HTMLSelectElement)?.value as TimeStatus;
+                                    const cin = (document.getElementById(`in-${m.id}`) as HTMLInputElement)?.value;
+                                    const cout = (document.getElementById(`out-${m.id}`) as HTMLInputElement)?.value;
+                                    void upsertTimeEntry({
+                                      projectId,
+                                      memberId: m.id,
+                                      workDate: timeDate,
+                                      status: st || "present",
+                                      checkIn: cin || undefined,
+                                      checkOut: cout || undefined,
+                                      wageRate: Number(m.daily_wage) || 0,
+                                      hours: 8,
+                                      taskId: rowTask || null,
+                                    })
+                                      .then(() => {
+                                        setMsg(`บันทึก ${m.name} แล้ว (แอดมิน)`);
+                                        return loadTimeEntries();
+                                      })
+                                      .catch((err: unknown) =>
+                                        setMsg(err instanceof Error ? err.message : "บันทึกไม่สำเร็จ")
+                                      );
+                                    return;
+                                  }
+                                  void selfClockIn({
+                                    projectId,
+                                    memberId: m.id,
+                                    wageRate: Number(m.daily_wage) || 0,
+                                    source: "self",
+                                    taskId: rowTask || null,
+                                  })
+                                    .then(() => {
+                                      setMsg(`เข้างาน ${m.name} แล้ว`);
+                                      return loadTimeEntries();
+                                    })
+                                    .catch((err: unknown) =>
+                                      setMsg(err instanceof Error ? err.message : "เข้างานไม่สำเร็จ")
+                                    );
+                                }}
+                              >
+                                {moneyAdmin ? "บันทึก" : "เข้างาน"}
+                              </button>
+                              {!moneyAdmin && (
+                                <button
+                                  type="button"
+                                  className={btnGhost}
+                                  disabled={!existing?.check_in || !!existing?.check_out}
+                                  onClick={() =>
+                                    void selfClockOut({ projectId, memberId: m.id })
+                                      .then(() => {
+                                        setMsg(`ออกงาน ${m.name} แล้ว`);
+                                        return loadTimeEntries();
+                                      })
+                                      .catch((err: unknown) =>
+                                        setMsg(err instanceof Error ? err.message : "ออกงานไม่สำเร็จ")
+                                      )
+                                  }
+                                >
+                                  ออกงาน
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {crewActive.length === 0 && (
+                      <tr><td colSpan={7} className="p-2 text-slate-500">ยังไม่มีคนในทีม</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {(() => {
+              const sum = summarizeWages(timeEntries);
+              const unpushed = timeEntries.filter((t) => t.status !== "leave" && !t.finance_entry_id);
+              const unpushedSum = unpushed.reduce((s, t) => s + (t.amount || 0), 0);
+              if (!moneyAdmin) {
+                return (
+                  <div className="rounded-xl border border-white/10 p-3 text-xs text-slate-500">
+                    สรุปค่าแรง · ส่งเงินโครงการ · แก้เวลา — เห็นและใช้ได้เฉพาะ{" "}
+                    <span className="text-amber-200">Owner / Admin บริษัท</span>
+                    <div className="mt-2 text-slate-400">
+                      บทบาทของคุณ: {orgRole || "—"} · ถ้าผิดพลาดเรื่องเวลาเข้า–ออก แจ้งแอดมินเท่านั้น
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap justify-between gap-2 text-sm items-center">
+                    <span className="text-slate-400">สรุปค่าแรงช่วงที่เลือก · สิทธิ์ {orgRole || "admin"}</span>
+                    <span className="font-semibold text-emerald-300 tabular-nums">
+                      {sum.total.toLocaleString("th-TH")} บาท
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className={btnGhost}
+                      onClick={() => {
+                        const csv = buildWageCsv(timeEntries, meta?.name || projectId);
+                        downloadCsv(`wages-${timeFrom}-${timeTo}.csv`, csv);
+                        setMsg("ดาวน์โหลด CSV แล้ว");
+                      }}
+                    >
+                      ส่งออก CSV
+                    </button>
+                    <button
+                      type="button"
+                      className={btnGhost}
+                      onClick={() => {
+                        const html = buildWagePrintHtml({
+                          projectName: meta?.name || projectId,
+                          from: timeFrom,
+                          to: timeTo,
+                          entries: timeEntries,
+                        });
+                        const old = document.getElementById("site-ops-print-frame");
+                        if (old) old.remove();
+                        const iframe = document.createElement("iframe");
+                        iframe.id = "site-ops-print-frame";
+                        iframe.style.cssText =
+                          "position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0;pointer-events:none;";
+                        document.body.appendChild(iframe);
+                        const idoc = iframe.contentDocument || iframe.contentWindow?.document;
+                        if (!idoc || !iframe.contentWindow) {
+                          setMsg("ไม่สามารถเปิดหน้าพิมพ์ได้");
+                          iframe.remove();
+                          return;
+                        }
+                        idoc.open();
+                        idoc.write(html);
+                        idoc.close();
+                        const win = iframe.contentWindow;
+                        setTimeout(() => {
+                          try {
+                            win.focus();
+                            win.print();
+                          } catch {
+                            setMsg("พิมพ์ไม่สำเร็จ");
+                          }
+                        }, 250);
+                      }}
+                    >
+                      พิมพ์ / PDF สรุปค่าแรง
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    ส่งค่าแรงเข้าบัญชีโครงการทำที่หน้าแรก →「การเงิน · ค่าแรง (นักบัญชี)」เท่านั้น
+                    {unpushedSum > 0
+                      ? ` · รอส่ง ฿${unpushedSum.toLocaleString("th-TH")} (${unpushed.length} รายการ)`
+                      : ""}
+                  </p>
+                  <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">
+                    {sum.byMember.map((row) => (
+                      <li key={row.id} className="flex justify-between border-b border-white/5 py-1">
+                        <span>{row.name} · {row.days} วัน{row.leave ? ` · ลา ${row.leave}` : ""}</span>
+                        <span className="tabular-nums">{row.amount.toLocaleString("th-TH")}</span>
+                      </li>
+                    ))}
+                    {sum.byMember.length === 0 && (
+                      <li className="text-slate-500">ยังไม่มีรายการในช่วงนี้</li>
+                    )}
+                  </ul>
+                  <div className="overflow-x-auto max-h-48">
+                    <table className="w-full text-[11px]">
+                      <thead>
+                        <tr className="text-left text-slate-500 border-b border-white/10">
+                          <th className="p-1">วันที่</th>
+                          <th className="p-1">ชื่อ</th>
+                          <th className="p-1">สถานะ</th>
+                          <th className="p-1">งานที่ผูก</th>
+                          <th className="p-1 text-right">จำนวนเงิน</th>
+                          <th className="p-1">เงินโครงการ</th>
+                          <th className="p-1"></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {timeEntries.map((t) => (
+                          <tr key={t.id} className="border-b border-white/5">
+                            <td className="p-1">{t.work_date}</td>
+                            <td className="p-1">{t.member_name}</td>
+                            <td className="p-1">{TIME_STATUS_LABEL[t.status] || t.status}</td>
+                            <td className="p-1 text-slate-400 max-w-[8rem] truncate" title={t.task_title || ""}>
+                              {t.task_title || "—"}
+                            </td>
+                            <td className="p-1 text-right tabular-nums">{t.amount.toLocaleString("th-TH")}</td>
+                            <td className="p-1 text-[10px]">
+                              {t.finance_entry_id ? (
+                                <span className="text-emerald-400">ส่งแล้ว</span>
+                              ) : t.status === "leave" ? (
+                                <span className="text-slate-500">—</span>
+                              ) : (
+                                <span className="text-amber-300/80">ยังไม่ส่ง</span>
+                              )}
+                            </td>
+                            <td className="p-1">
+                              <button
+                                type="button"
+                                className="text-red-300/80 hover:underline"
+                                onClick={() =>
+                                  void deleteTimeEntry(t.id, { asAdmin: true })
+                                    .then(() => loadTimeEntries())
+                                    .catch((err: unknown) =>
+                                      setMsg(err instanceof Error ? err.message : "ลบไม่สำเร็จ")
+                                    )
+                                }
+                              >
+                                ลบ
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
         </div>
       )}
 
@@ -4436,9 +5305,24 @@ ${bodyHtml}
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (!f) return;
-                  const reader = new FileReader();
-                  reader.onload = () => setEvPhoto(String(reader.result || ""));
-                  reader.readAsDataURL(f);
+                  void (async () => {
+                    try {
+                      setMsg("กำลังอัปโหลดรูป...");
+                      const { url } = await uploadSitePhoto({
+                        projectId,
+                        file: f,
+                        folder: "events",
+                      });
+                      setEvPhoto(url);
+                      setMsg("อัปโหลดรูปเหตุการณ์แล้ว");
+                    } catch (err: unknown) {
+                      setMsg(
+                        err instanceof Error
+                          ? err.message
+                          : "อัปโหลดรูปไม่สำเร็จ"
+                      );
+                    }
+                  })();
                 }}
               />
               {evPhoto && (
@@ -4593,19 +5477,29 @@ ${bodyHtml}
                       onChange={(ev) => {
                         const f = ev.target.files?.[0];
                         if (!f) return;
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                          const dataUrl = String(reader.result || "");
-                          setCommentDraft((p) => ({
-                            ...p,
-                            [e.id]:
-                              (p[e.id] || "") +
-                              (p[e.id] ? "\n" : "") +
-                              `[รูป]\n${dataUrl}`,
-                          }));
-                        };
-                        reader.readAsDataURL(f);
-                        ev.target.value = "";
+                        void (async () => {
+                          try {
+                            const { url } = await uploadSitePhoto({
+                              projectId,
+                              file: f,
+                              folder: "comments",
+                            });
+                            setCommentDraft((p) => ({
+                              ...p,
+                              [e.id]:
+                                (p[e.id] || "") +
+                                (p[e.id] ? "\n" : "") +
+                                `[รูป]\n${url}`,
+                            }));
+                          } catch (err: unknown) {
+                            setMsg(
+                              err instanceof Error
+                                ? err.message
+                                : "อัปโหลดรูปคอมเมนต์ไม่สำเร็จ"
+                            );
+                          }
+                        })();
+                        ev.target.value = ""
                       }}
                     />
                   </label>
@@ -4778,11 +5672,22 @@ ${bodyHtml}
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (!f) return;
-                const reader = new FileReader();
-                reader.onload = () => {
-                  setPhUrl(String(reader.result || ""));
-                };
-                reader.readAsDataURL(f);
+                void (async () => {
+                  try {
+                    setMsg("กำลังอัปโหลดรูป...");
+                    const { url } = await uploadSitePhoto({
+                      projectId,
+                      file: f,
+                      folder: "general",
+                    });
+                    setPhUrl(url);
+                    setMsg("อัปโหลดรูปแล้ว — กดบันทึก");
+                  } catch (err: unknown) {
+                    setMsg(
+                      err instanceof Error ? err.message : "อัปโหลดไม่สำเร็จ"
+                    );
+                  }
+                })();
               }}
             />
             <button type="button" className={btn} onClick={() => void savePhoto()}>
@@ -4963,6 +5868,7 @@ ${bodyHtml}
                   ["orderStatus", "สถานะสั่งซื้อ"],
                   ["route", "เส้นทางย้าย/ยืม"],
                   ["checklist", "ขั้นงาน"],
+                  ["submitter", "ผู้ส่งงาน"],
                   ["evidence", "รูปหลักฐาน"],
                   ["movements", "เคลื่อนไหวคลัง"],
                   ["note", "หมายเหตุ"],
@@ -5167,6 +6073,18 @@ ${bodyHtml}
                             ? ` · จบจริง ${tk.actual_end}`
                             : ""}
                         </div>
+                        )}
+                        {reportFields.submitter &&
+                          ((tk as { submitted_by_name?: string }).submitted_by_name ||
+                            (tk as { submitted_by_email?: string }).submitted_by_email) && (
+                          <div className="text-[11px] text-slate-400">
+                            ผู้ส่งงาน:{" "}
+                            {(tk as { submitted_by_name?: string }).submitted_by_name ||
+                              (tk as { submitted_by_email?: string }).submitted_by_email}
+                            {(tk as { submitted_at?: string }).submitted_at
+                              ? ` · ${new Date(String((tk as { submitted_at?: string }).submitted_at)).toLocaleString("th-TH")}`
+                              : ""}
+                          </div>
                         )}
                         {reportFields.people && (
                         <div>

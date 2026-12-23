@@ -1,6 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+/**
+ * วางทับ: components/AppSidebar.tsx (หรือ path ที่โปรเจกต์ใช้)
+ * เมนูจัดกลุ่ม · พับ/ขยาย · โทนทันสมัย
+ */
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
@@ -49,8 +53,7 @@ const MAJOR_CARDS: {
     title: "โครงสร้าง",
     href: (id) => `/projects/${id}/structure`,
     match: (path, id) =>
-      path.startsWith(`/projects/${id}/structure`) &&
-      !path.includes("/roof"),
+      path.startsWith(`/projects/${id}/structure`) && !path.includes("/roof"),
     glow: "bg-sky-500/20",
     border: "border-sky-500/30",
     titleCls: "text-sky-200",
@@ -112,12 +115,96 @@ function fmt(n: number) {
   return n.toLocaleString("th-TH", { maximumFractionDigits: 0 });
 }
 
+function NavItem({
+  active,
+  label,
+  onClick,
+  indent = false,
+}: {
+  active: boolean;
+  label: string;
+  onClick: () => void;
+  indent?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`w-full rounded-xl text-left text-[13px] transition ${
+        indent ? "px-3 py-1.5 pl-3.5" : "px-3 py-2"
+      } ${
+        active
+          ? "bg-sky-500/20 text-white shadow-sm shadow-sky-950/30 ring-1 ring-sky-500/30"
+          : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-100"
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
+
+function NavGroup({
+  id,
+  title,
+  open,
+  onToggle,
+  active,
+  children,
+}: {
+  id: string;
+  title: string;
+  open: boolean;
+  onToggle: () => void;
+  active?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02]">
+      <button
+        type="button"
+        onClick={onToggle}
+        className={`flex w-full items-center justify-between gap-2 rounded-2xl px-3 py-2.5 text-left text-[13px] font-medium transition ${
+          active
+            ? "text-white"
+            : "text-slate-300 hover:bg-white/[0.03] hover:text-white"
+        }`}
+        aria-expanded={open}
+        aria-controls={`nav-group-${id}`}
+      >
+        <span>{title}</span>
+        <span
+          className={`text-[10px] text-slate-500 transition ${
+            open ? "rotate-180" : ""
+          }`}
+        >
+          ▾
+        </span>
+      </button>
+      {open && (
+        <div
+          id={`nav-group-${id}`}
+          className="space-y-0.5 border-t border-white/[0.05] px-1.5 pb-2 pt-1"
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function AppSidebar({ projectId, projectName }: Props) {
   const router = useRouter();
   const pathname = usePathname();
   const [isAdmin, setIsAdmin] = useState(false);
   const [open, setOpen] = useState(false);
   const [kpi, setKpi] = useState<KpiSnapshot>(emptySnapshot());
+  const [groups, setGroups] = useState<Record<string, boolean>>({
+    structure: false,
+    arch: false,
+    mep: false,
+    site: true,
+    admin: false,
+  });
 
   const readKpi = useCallback(() => {
     if (!projectId) {
@@ -166,6 +253,30 @@ export default function AppSidebar({ projectId, projectName }: Props) {
     };
   }, [projectId, readKpi]);
 
+  // auto-expand group ตาม path
+  useEffect(() => {
+    if (!projectId) return;
+    const p = pathname;
+    setGroups((g) => ({
+      ...g,
+      structure:
+        p.includes("/structure") || p.includes("/roof")
+          ? true
+          : g.structure,
+      arch: p.includes("/arch") ? true : g.arch,
+      mep:
+        p.includes("/sanitary") || p.includes("/electrical") ? true : g.mep,
+      site:
+        p.includes("/site") ||
+        p.includes("/finance") ||
+        p.includes("/docs") ||
+        p.includes("/progress")
+          ? true
+          : g.site,
+      admin: p.startsWith("/admin") ? true : g.admin,
+    }));
+  }, [pathname, projectId]);
+
   const go = (href: string) => {
     setOpen(false);
     router.push(href);
@@ -174,23 +285,48 @@ export default function AppSidebar({ projectId, projectName }: Props) {
   const isActive = (href: string) =>
     pathname === href || pathname.startsWith(href + "/");
 
-  const linkClass = (href: string) =>
-    `w-full text-left px-3 py-2 rounded-lg text-sm transition ${
-      isActive(href)
-        ? "bg-sky-600 text-white shadow-sm shadow-sky-900/30"
-        : "text-slate-300 hover:bg-slate-800/80 hover:text-white"
-    }`;
+  const toggle = (key: string) =>
+    setGroups((g) => ({ ...g, [key]: !g[key] }));
 
   const maxMajor = Math.max(
     ...MAJOR_CARDS.map((c) => kpi[c.key]?.total || 0),
     1
   );
 
+  const structureLinks = useMemo(() => {
+    if (!projectId) return [];
+    const base = `/projects/${projectId}`;
+    return [
+      { href: `${base}/structure`, label: "ภาพรวมโครงสร้าง" },
+      { href: `${base}/structure/footing`, label: "ฐานราก" },
+      { href: `${base}/structure/pedestal`, label: "เสาตอม่อ" },
+      { href: `${base}/structure/beam`, label: "คาน" },
+      { href: `${base}/structure/column`, label: "เสา" },
+      { href: `${base}/structure/slab`, label: "พื้น" },
+      { href: `${base}/structure/stair`, label: "บันได" },
+      { href: `${base}/roof`, label: "หลังคา" },
+    ];
+  }, [projectId]);
+
+  const archLinks = useMemo(() => {
+    if (!projectId) return [];
+    const base = `/projects/${projectId}/arch`;
+    return [
+      { href: base, label: "ภาพรวมสถาปัตย์" },
+      { href: `${base}/openings`, label: "ประตู · หน้าต่าง" },
+      { href: `${base}/walls`, label: "ผนัง" },
+      { href: `${base}/floor-ceiling`, label: "พื้น & ฝ้า" },
+      { href: `${base}/stairs`, label: "บันได (สถาปัตย์)" },
+    ];
+  }, [projectId]);
+
   const SidebarBody = (
-    <div className="flex h-full flex-col bg-slate-950 text-slate-100">
-      <div className="border-b border-slate-800/80 bg-gradient-to-br from-slate-900 to-slate-950 p-4">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-sky-700 text-[10px] font-bold tracking-wide text-white shadow-md shadow-sky-900/40">
+    <div className="flex h-full flex-col bg-[#070b14] text-slate-100">
+      {/* Brand */}
+      <div className="relative overflow-hidden border-b border-white/[0.06] bg-gradient-to-br from-slate-900/90 to-[#070b14] p-4">
+        <div className="pointer-events-none absolute -right-8 -top-8 h-24 w-24 rounded-full bg-sky-500/15 blur-2xl" />
+        <div className="relative flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400 via-sky-500 to-indigo-600 text-[10px] font-bold tracking-wide text-white shadow-lg shadow-sky-500/25 ring-1 ring-white/20">
             SCC
           </div>
           <div className="min-w-0">
@@ -198,59 +334,86 @@ export default function AppSidebar({ projectId, projectName }: Props) {
               Smart Cost Code
             </p>
             {projectName ? (
-              <p className="mt-0.5 truncate text-xs text-slate-500">{projectName}</p>
+              <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                {projectName}
+              </p>
             ) : (
-              <p className="mt-0.5 text-xs text-slate-600">เลือกโปรเจกต์เพื่อเริ่ม</p>
+              <p className="mt-0.5 text-[11px] text-slate-600">
+                เลือกโปรเจกต์เพื่อเริ่ม
+              </p>
             )}
           </div>
         </div>
       </div>
 
-      <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-        <p className="mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-          ทั่วไป
-        </p>
-        <button type="button" className={linkClass("/")} onClick={() => go("/")}>
-          หน้าแรก / โปรเจกต์
-        </button>
-        <button
-          type="button"
-          className={linkClass("/org-master")}
-          onClick={() => go("/org-master")}
-        >
-          คลังวัสดุบริษัท
-        </button>
+      <nav className="flex-1 space-y-3 overflow-y-auto p-3">
+        {/* ทั่วไป */}
+        <div className="space-y-0.5">
+          <p className="mb-1.5 px-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-600">
+            ทั่วไป
+          </p>
+          <NavItem
+            active={pathname === "/"}
+            label="หน้าแรก / โปรเจกต์"
+            onClick={() => go("/")}
+          />
+          <NavItem
+            active={isActive("/org-master")}
+            label="คลังวัสดุบริษัท"
+            onClick={() => go("/org-master")}
+          />
+          <NavItem
+            active={isActive("/org-master-std")}
+            label="ออกแบบต้นทุนบริษัท"
+            onClick={() => go("/org-master-std")}
+          />
+          <NavItem
+            active={isActive("/org-overview")}
+            label="ภาพรวมบริษัท"
+            onClick={() => go("/org-overview")}
+          />
+          <NavItem
+            active={isActive("/attendance")}
+            label="เข้างานวันนี้"
+            onClick={() => go("/attendance")}
+          />
+          <NavItem
+            active={isActive("/my-tasks")}
+            label="งานของฉัน"
+            onClick={() => go("/my-tasks")}
+          />
+        </div>
 
         {projectId ? (
           <>
-            <p className="mb-1 mt-4 px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              โปรเจกต์นี้
-            </p>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}`)}
-              onClick={() => go(`/projects/${projectId}`)}
-            >
-              ภาพรวมโปรเจกต์
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/boq`)}
-              onClick={() => go(`/projects/${projectId}/boq`)}
-            >
-              BOQ รวม
-            </button>
+            {/* โปรเจกต์นี้ */}
+            <div className="space-y-0.5">
+              <p className="mb-1.5 px-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-600">
+                โปรเจกต์นี้
+              </p>
+              <NavItem
+                active={
+                  pathname === `/projects/${projectId}` ||
+                  pathname === `/projects/${projectId}/`
+                }
+                label="ภาพรวมโปรเจกต์"
+                onClick={() => go(`/projects/${projectId}`)}
+              />
+              <NavItem
+                active={isActive(`/projects/${projectId}/boq`)}
+                label="BOQ รวม"
+                onClick={() => go(`/projects/${projectId}/boq`)}
+              />
+            </div>
 
-            {/* KPI หมวดใหญ่ */}
-            <div className="mt-4 rounded-2xl border border-slate-800/90 bg-slate-900/60 p-2.5 shadow-inner shadow-black/20">
+            {/* KPI */}
+            <div className="rounded-2xl border border-white/[0.07] bg-gradient-to-br from-white/[0.04] to-transparent p-2.5 shadow-inner shadow-black/20">
               <div className="mb-2 flex items-center justify-between px-1">
                 <div>
                   <p className="text-[11px] font-semibold text-slate-200">
                     มูลค่าตามหมวด
                   </p>
-                  <p className="text-[9px] text-slate-600">
-                    จาก BOQ · วัสดุ+แรง
-                  </p>
+                  <p className="text-[9px] text-slate-600">จาก BOQ · วัสดุ+แรง</p>
                 </div>
                 <div className="text-right">
                   <p className="text-[10px] text-slate-500">รวม</p>
@@ -275,8 +438,8 @@ export default function AppSidebar({ projectId, projectName }: Props) {
                       onClick={() => go(card.href(projectId))}
                       className={`relative w-full overflow-hidden rounded-xl border px-2.5 py-2 text-left transition ${
                         active
-                          ? `${card.border} bg-slate-900 shadow-md`
-                          : "border-slate-800/70 bg-slate-950/50 hover:border-slate-700 hover:bg-slate-900/80"
+                          ? `${card.border} bg-slate-900/80 shadow-md`
+                          : "border-white/[0.05] bg-black/20 hover:border-white/10 hover:bg-white/[0.04]"
                       }`}
                     >
                       <div
@@ -307,7 +470,7 @@ export default function AppSidebar({ projectId, projectName }: Props) {
                             </span>
                           </span>
                         </div>
-                        <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-slate-800">
+                        <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-slate-800/80">
                           <div
                             className={`h-full rounded-full bg-gradient-to-r ${card.bar}`}
                             style={{
@@ -328,206 +491,154 @@ export default function AppSidebar({ projectId, projectName }: Props) {
               )}
             </div>
 
-            <p className="mb-1 mt-4 px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              งานย่อย
-            </p>
+            {/* กลุ่มงานย่อย */}
+            <div className="space-y-2">
+              <p className="px-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-600">
+                งานประมาณราคา
+              </p>
 
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/structure`)}
-              onClick={() => go(`/projects/${projectId}/structure`)}
-            >
-              งานโครงสร้าง
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/structure/footing`)}
-              onClick={() => go(`/projects/${projectId}/structure/footing`)}
-            >
-              · ฐานราก
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/structure/pedestal`)}
-              onClick={() => go(`/projects/${projectId}/structure/pedestal`)}
-            >
-              · เสาตอม่อ
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/structure/beam`)}
-              onClick={() => go(`/projects/${projectId}/structure/beam`)}
-            >
-              · คาน
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/structure/column`)}
-              onClick={() => go(`/projects/${projectId}/structure/column`)}
-            >
-              · เสา
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/structure/slab`)}
-              onClick={() => go(`/projects/${projectId}/structure/slab`)}
-            >
-              · พื้น
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/structure/stair`)}
-              onClick={() => go(`/projects/${projectId}/structure/stair`)}
-            >
-              · บันได
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/roof`)}
-              onClick={() => go(`/projects/${projectId}/roof`)}
-            >
-              · หลังคา
-            </button>
+              <NavGroup
+                id="structure"
+                title="โครงสร้าง · หลังคา"
+                open={!!groups.structure}
+                onToggle={() => toggle("structure")}
+                active={
+                  pathname.includes("/structure") || pathname.includes("/roof")
+                }
+              >
+                {structureLinks.map((l) => (
+                  <NavItem
+                    key={l.href}
+                    indent
+                    active={isActive(l.href)}
+                    label={l.label}
+                    onClick={() => go(l.href)}
+                  />
+                ))}
+              </NavGroup>
 
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/arch`)}
-              onClick={() => go(`/projects/${projectId}/arch`)}
-            >
-              งานสถาปัตยกรรม
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/arch/openings`)}
-              onClick={() => go(`/projects/${projectId}/arch/openings`)}
-            >
-              · ประตู · หน้าต่าง
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/arch/walls`)}
-              onClick={() => go(`/projects/${projectId}/arch/walls`)}
-            >
-              · ผนัง
-            </button>
-            <button
-              type="button"
-              className={linkClass(
-                `/projects/${projectId}/arch/floor-ceiling`
-              )}
-              onClick={() => go(`/projects/${projectId}/arch/floor-ceiling`)}
-            >
-              · พื้น & ฝ้า
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/arch/stairs`)}
-              onClick={() => go(`/projects/${projectId}/arch/stairs`)}
-            >
-              · บันได (สถาปัตย์)
-            </button>
+              <NavGroup
+                id="arch"
+                title="สถาปัตยกรรม"
+                open={!!groups.arch}
+                onToggle={() => toggle("arch")}
+                active={pathname.includes("/arch")}
+              >
+                {archLinks.map((l) => (
+                  <NavItem
+                    key={l.href}
+                    indent
+                    active={isActive(l.href)}
+                    label={l.label}
+                    onClick={() => go(l.href)}
+                  />
+                ))}
+              </NavGroup>
 
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/sanitary`)}
-              onClick={() => go(`/projects/${projectId}/sanitary`)}
-            >
-              งานสุขาภิบาล
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/sanitary`)}
-              onClick={() => go(`/projects/${projectId}/sanitary`)}
-            >
-              · ท่อ · ประปา · สุขภัณฑ์
-            </button>
+              <NavGroup
+                id="mep"
+                title="สุขาภิบาล · ไฟฟ้า"
+                open={!!groups.mep}
+                onToggle={() => toggle("mep")}
+                active={
+                  pathname.includes("/sanitary") ||
+                  pathname.includes("/electrical")
+                }
+              >
+                <NavItem
+                  indent
+                  active={isActive(`/projects/${projectId}/sanitary`)}
+                  label="สุขาภิบาล (ท่อ · ประปา · สุขภัณฑ์)"
+                  onClick={() => go(`/projects/${projectId}/sanitary`)}
+                />
+                <NavItem
+                  indent
+                  active={isActive(`/projects/${projectId}/electrical`)}
+                  label="ไฟฟ้า (จุดไฟ · ท่อ · สาย)"
+                  onClick={() => go(`/projects/${projectId}/electrical`)}
+                />
+              </NavGroup>
 
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/electrical`)}
-              onClick={() => go(`/projects/${projectId}/electrical`)}
-            >
-              งานไฟฟ้า
-            </button>
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/electrical`)}
-              onClick={() => go(`/projects/${projectId}/electrical`)}
-            >
-              · จุดไฟ · ท่อร้อยสาย · สาย
-            </button>
-
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/finance`)}
-              onClick={() => go(`/projects/${projectId}/finance`)}
-            >
-              งานการเงิน
-            </button>
-
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/progress`)}
-              onClick={() => go(`/projects/${projectId}/progress`)}
-            >
-              หน้างาน
-            </button>
-
-            <button
-              type="button"
-              className={linkClass(`/projects/${projectId}/site`)}
-              onClick={() => go(`/projects/${projectId}/site`)}
-            >
-              ควบคุมหน้างาน
-            </button>
+              <NavGroup
+                id="site"
+                title="คุมไซต์ · การเงิน · เอกสาร"
+                open={!!groups.site}
+                onToggle={() => toggle("site")}
+                active={
+                  pathname.includes("/site") ||
+                  pathname.includes("/finance") ||
+                  pathname.includes("/docs") ||
+                  pathname.includes("/progress")
+                }
+              >
+                <NavItem
+                  indent
+                  active={isActive(`/projects/${projectId}/site`)}
+                  label="ควบคุมหน้างาน"
+                  onClick={() => go(`/projects/${projectId}/site`)}
+                />
+                <NavItem
+                  indent
+                  active={isActive(`/projects/${projectId}/finance`)}
+                  label="งานการเงิน"
+                  onClick={() => go(`/projects/${projectId}/finance`)}
+                />
+                <NavItem
+                  indent
+                  active={isActive(`/projects/${projectId}/docs`)}
+                  label="เอกสารโครงการ"
+                  onClick={() => go(`/projects/${projectId}/docs`)}
+                />
+                
+              </NavGroup>
+            </div>
           </>
         ) : null}
 
         {isAdmin ? (
-          <>
-            <p className="mb-1 mt-4 px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              จัดการระบบ (แพลตฟอร์ม)
-            </p>
-            <button
-              type="button"
-              className={linkClass("/admin")}
+          <NavGroup
+            id="admin"
+            title="จัดการระบบ (แพลตฟอร์ม)"
+            open={!!groups.admin}
+            onToggle={() => toggle("admin")}
+            active={pathname.startsWith("/admin")}
+          >
+            <NavItem
+              indent
+              active={pathname === "/admin"}
+              label="สมาชิก · บริษัท"
               onClick={() => go("/admin")}
-            >
-              สมาชิก · บริษัท
-            </button>
-            <button
-              type="button"
-              className={linkClass("/admin/items")}
+            />
+            <NavItem
+              indent
+              active={isActive("/admin/items")}
+              label="Master วัสดุกลาง"
               onClick={() => go("/admin/items")}
-            >
-              Master วัสดุกลาง
-            </button>
-            <button
-              type="button"
-              className={linkClass("/admin/standards")}
+            />
+            <NavItem
+              indent
+              active={isActive("/admin/standards")}
+              label="Master มาตรฐานกลาง"
               onClick={() => go("/admin/standards")}
-            >
-              Master มาตรฐานกลาง
-            </button>
-            <button
-              type="button"
-              className={linkClass("/org-master")}
+            />
+            <NavItem
+              indent
+              active={isActive("/org-master")}
+              label="คลังวัสดุบริษัท"
               onClick={() => go("/org-master")}
-            >
-              คลังวัสดุบริษัท
-            </button>
-          </>
+            />
+          </NavGroup>
         ) : null}
       </nav>
 
-      <div className="border-t border-slate-800 p-3">
+      <div className="border-t border-white/[0.06] p-3">
         <Button
           variant="outline"
           size="sm"
-          className="w-full border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white"
+          className="w-full rounded-xl border-white/10 bg-white/[0.03] text-slate-300 hover:bg-rose-500/10 hover:text-rose-200 hover:border-rose-500/30"
           onClick={async () => {
             const supabase = createClient();
-                        await supabase.auth.signOut();
+            await supabase.auth.signOut();
             const sales =
               process.env.NEXT_PUBLIC_SALES_URL ||
               "https://scc-web-one.vercel.app";
@@ -546,7 +657,7 @@ export default function AppSidebar({ projectId, projectName }: Props) {
         <Button
           size="sm"
           variant="outline"
-          className="border-slate-700 bg-slate-900 text-slate-200"
+          className="rounded-full border-white/10 bg-[#070b14]/90 text-slate-200 backdrop-blur"
           onClick={() => setOpen(true)}
         >
           เมนู
@@ -559,7 +670,7 @@ export default function AppSidebar({ projectId, projectName }: Props) {
             {SidebarBody}
           </div>
           <div
-            className="flex-1 bg-black/50"
+            className="flex-1 bg-black/50 backdrop-blur-[2px]"
             onClick={() => setOpen(false)}
             onKeyDown={() => setOpen(false)}
             role="button"
@@ -568,7 +679,7 @@ export default function AppSidebar({ projectId, projectName }: Props) {
         </div>
       ) : null}
 
-      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r border-slate-800 lg:flex lg:flex-col">
+      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r border-white/[0.06] lg:flex lg:flex-col">
         {SidebarBody}
       </aside>
     </>

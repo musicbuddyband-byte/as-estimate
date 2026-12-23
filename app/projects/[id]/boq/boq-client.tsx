@@ -37,6 +37,12 @@ import {
   type ElectricalProjectState,
 } from "../electrical/electrical-types";
 import { loadUserFeatures, canUse } from "@/lib/features";
+import BoqPriceLockBar from "@/components/boq/BoqPriceLockBar";
+import {
+  saveBoqPrices,
+  updateBoqPricesFromMaster,
+  rollbackBoqPrices,
+} from "@/lib/boq-price-lock";
 
 type ItemRow = {
   item_code: string | null;
@@ -405,7 +411,7 @@ export default function BoqClient({ projectId }: { projectId: string }) {
     const { data: project, error: projectError } = await supabase
       .from("projects")
       .select(
-        "name, client_name, site_address, prepared_by, estimate_date, overhead_percent, vat_percent, discount_amount"
+        "name, client_name, site_address, prepared_by, estimate_date, overhead_percent, vat_percent, discount_amount, organization_id"
       )
       .eq("id", projectId)
       .single();
@@ -512,12 +518,22 @@ export default function BoqClient({ projectId }: { projectId: string }) {
         .select("payload")
         .eq("project_id", projectId)
         .maybeSingle(),
-      supabase
-        .from("master_items")
-        .select(
-          "id, code, name, unit, unit_price, item_type, standard_length, unit_weight"
-        )
-        .eq("is_active", true),
+      (() => {
+        const oid = (project as { organization_id?: string | null }).organization_id;
+        let q = supabase
+          .from("master_items")
+          .select(
+            "id, code, name, unit, unit_price, item_type, standard_length, unit_weight"
+          )
+          .eq("is_active", true);
+        if (oid) {
+          q = q.eq("scope", "org").eq("organization_id", oid);
+        } else {
+          // ไม่มี org — ไม่ดึง platform (กันราคาปะปน)
+          q = q.eq("id", "00000000-0000-0000-0000-000000000000");
+        }
+        return q;
+      })(),
     ]);
 
     if (entryError) {
@@ -2419,6 +2435,19 @@ ${worksheets}
       </header>
 
       <main className="mx-auto max-w-6xl space-y-5 px-4 py-6 print:max-w-none print:px-0 print:py-0">
+        {/* ล็อค / อัปเดต / ย้อนราคา BOQ */}
+        <div className="print:hidden">
+          <BoqPriceLockBar
+            projectId={projectId}
+            onDone={() => {
+              void load();
+            }}
+          />
+          <p className="mt-2 text-[11px] text-slate-500">
+            แนะนำ: ถอดงานครบแล้วกด「บันทึก BOQ (ล็อคราคา)」· ถ้าคลังปรับราคาภายหลังค่อยกด「อัปเดตราคาจากคลัง」· พลาดได้กดย้อนกลับ
+          </p>
+        </div>
+
         {/* KPI หมวดใหญ่ — อัปเดตตามข้อมูลล่าสุด */}
         <section className="print:hidden">
           <div className="mb-3 flex flex-wrap items-end justify-between gap-2">

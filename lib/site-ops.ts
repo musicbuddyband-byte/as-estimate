@@ -90,6 +90,7 @@ export type CrewMember = {
   phone: string | null;
   note: string | null;
   is_active: boolean;
+  daily_wage?: number;
 };
 
 export type TaskType =
@@ -638,6 +639,67 @@ export async function resolveUnitPrice(opts: {
   return 0;
 }
 
+
+/**
+ * เมื่อรับของจากคำสั่งสั่งซื้อ/จอง → สร้างรายจ่ายที่เงินโครงการ (ยังไม่จ่าย)
+ * กันซ้ำด้วย note ที่มี task id
+ */
+export async function pushMaterialExpenseToFinance(opts: {
+  projectId: string;
+  taskId?: string | null;
+  itemName: string;
+  qty: number;
+  unitPrice?: number | null;
+  unit?: string | null;
+  workCategory?: string | null;
+  actorName?: string | null;
+}) {
+  const qty = Math.abs(Number(opts.qty) || 0);
+  const price = Number(opts.unitPrice) || 0;
+  if (qty <= 0) return;
+  const amount = price > 0 ? Math.round(qty * price * 100) / 100 : 0;
+  // ถ้าไม่มีราคา ยังสร้างรายการยอด 0 ให้ตามยอดทีหลังได้
+  const supabase = createClient();
+  const taskKey = opts.taskId ? `task:${opts.taskId}` : "";
+  const title = `สั่งซื้อ/จอง · ${opts.itemName}`.slice(0, 200);
+
+  if (opts.taskId) {
+    const { data: exist } = await supabase
+      .from("project_cash_entries")
+      .select("id")
+      .eq("project_id", opts.projectId)
+      .eq("entry_type", "expense")
+      .ilike("note", `%${taskKey}%${opts.itemName}%`)
+      .limit(1);
+    if (exist && exist.length) return;
+  }
+
+  const today = new Date().toLocaleDateString("en-CA", {
+    timeZone: "Asia/Bangkok",
+  });
+  const noteParts = [
+    "auto · material_order",
+    taskKey,
+    opts.unit ? `${qty} ${opts.unit}` : `x${qty}`,
+    price ? `@${price}` : "",
+    opts.actorName || "",
+  ].filter(Boolean);
+
+  await supabase.from("project_cash_entries").insert({
+    project_id: opts.projectId,
+    entry_type: "expense",
+    title,
+    amount: amount || 0,
+    entry_date: today,
+    category: "วัสดุ",
+    work_category: opts.workCategory || null,
+    cost_group: "material",
+    is_settled: false,
+    settled_at: null,
+    note: noteParts.join(" · "),
+  });
+}
+
 export async function applyStockReceive(opts: {
   projectId: string;
   assetKind?: AssetKind;
@@ -705,6 +767,24 @@ export async function applyStockReceive(opts: {
     boqTag: opts.boqTag,
     unitPrice,
   });
+
+  // ส่งรายจ่ายไปเงินโครงการทันที (สถานะยังไม่จ่าย)
+  if (kind === "material") {
+    try {
+      await pushMaterialExpenseToFinance({
+        projectId: opts.projectId,
+        taskId: opts.taskId,
+        itemName: name,
+        qty,
+        unitPrice,
+        unit: opts.unit,
+        workCategory: opts.workCategory,
+        actorName: opts.actorName,
+      });
+    } catch (e) {
+      console.warn("pushMaterialExpenseToFinance", e);
+    }
+  }
 }
 
 export type TaskItem = {

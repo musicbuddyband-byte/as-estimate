@@ -335,9 +335,15 @@ export function summarizeFinance(
   entries: CashEntry[],
   allocations: CashAllocation[]
 ): FinanceSummary {
-  const sum = (type: EntryType, onlyOpen = false) =>
+  /** onlyOpen = ยังไม่ปิด (แผน) · onlySettled = นับเฉพาะที่จ่าย/รับแล้ว */
+  const sum = (type: EntryType, onlyOpen = false, onlySettled = false) =>
     entries
-      .filter((e) => e.entry_type === type && (!onlyOpen || !e.is_settled))
+      .filter((e) => {
+        if (e.entry_type !== type) return false;
+        if (onlyOpen && e.is_settled) return false;
+        if (onlySettled && !e.is_settled) return false;
+        return true;
+      })
       .reduce((s, e) => s + Number(e.amount || 0), 0);
 
   const sumOverdue = (type: EntryType) =>
@@ -350,11 +356,12 @@ export function summarizeFinance(
       )
       .reduce((s, e) => s + Number(e.amount || 0), 0);
 
-  const income = sum("income");
-  const expense = sum("expense");
-  const loan = sum("loan");
-  const reservePay = sum("reserve_pay");
-  const debtPay = sum("debt_pay");
+  // รายรับ/รายจ่ายจริง = เฉพาะที่กดรับแล้ว / จ่ายแล้ว
+  const income = sum("income", false, true);
+  const expense = sum("expense", false, true);
+  const loan = sum("loan", false, true);
+  const reservePay = sum("reserve_pay", false, true);
+  const debtPay = sum("debt_pay", false, true);
 
   const deposit = allocations
     .filter((a) => (a.direction || "deposit") === "deposit")
@@ -364,9 +371,9 @@ export function summarizeFinance(
     .reduce((s, a) => s + Number(a.amount || 0), 0);
   const allocatedNet = deposit - withdraw;
 
-  // เงินหมุนได้ ≈ รายรับจริง + กู้ยืม + สำรองจ่าย − รายจ่ายจริง − ชำระหนี้  − ฝากสุทธิ
+  // เงินหมุนได้ ≈ รายรับจริง + กู้ยืม − รายจ่ายจริง − ชำระหนี้ − สำรองจ่าย − ฝากสุทธิ
   const balance =
-    income + loan + reservePay - expense - debtPay - allocatedNet;
+    income + loan - expense - debtPay - reservePay - allocatedNet;
 
   const milestoneTotal = milestones
     .filter((m) => m.status !== "cancelled")
@@ -597,3 +604,124 @@ export function withOverheadBudget(
   return list;
 }
 
+/** รายละเอียดค่าแรงที่ผูกกับรายจ่าย project_cash_entries */
+export type WageLineDetail = {
+  work_date: string;
+  member_name: string;
+  amount: number;
+  status: string;
+  check_in: string | null;
+  check_out: string | null;
+  source: "primary" | "shared";
+  note?: string | null;
+};
+
+export async function fetchCashEntryWageLines(
+  cashEntryId: string,
+  projectId: string
+): Promise<WageLineDetail[]> {
+  const supabase = createClient();
+  const lines: WageLineDetail[] = [];
+
+  // 1) แถวที่ finance_entry_id อยู่บน time entry โดยตรง
+  const { data: entries } = await supabase
+    .from("crew_time_entries")
+    .select("id, work_date, amount, status, check_in, check_out, member_id, note")
+    .eq("finance_entry_id", cashEntryId)
+    .eq("project_id", projectId);
+
+  const memberIds = new Set<string>();
+  for (const e of entries || []) {
+    memberIds.add((e as { member_id: string }).member_id);
+  }
+
+  // 2) ส่วนแบ่งผ่าน crew_time_projects
+  const { data: links } = await supabase
+    .from("crew_time_projects")
+    .select("id, time_entry_id, share_amount, member_id")
+    .eq("finance_entry_id", cashEntryId)
+    .eq("project_id", projectId);
+
+  const linkEntryIds = (links || []).map(
+    (l) => (l as { time_entry_id: string }).time_entry_id
+  );
+  for (const l of links || []) {
+    const row = l as { member_id?: string };
+    if (row.member_id) memberIds.add(row.member_id);
+  }
+
+  let linkedEntries: Record<string, Record<string, unknown>> = {};
+  if (linkEntryIds.length) {
+    const { data: ents } = await supabase
+      .from("crew_time_entries")
+      .select("id, work_date, amount, status, check_in, check_out, member_id, note")
+      .in("id", linkEntryIds);
+    for (const e of ents || []) {
+      const row = e as { id: string; member_id: string };
+      linkedEntries[row.id] = e as Record<string, unknown>;
+      memberIds.add(row.member_id);
+    }
+  }
+
+  const nameMap: Record<string, string> = {};
+  if (memberIds.size) {
+    const { data: mems } = await supabase
+      .from("crew_members")
+      .select("id, name")
+      .in("id", Array.from(memberIds));
+    for (const m of mems || []) {
+      const row = m as { id: string; name: string };
+      nameMap[row.id] = row.name;
+    }
+  }
+
+  for (const e of entries || []) {
+    const row = e as {
+      work_date: string;
+      amount: number;
+      status: string;
+      check_in?: string;
+      check_out?: string;
+      member_id: string;
+      note?: string;
+    };
+    lines.push({
+      work_date: row.work_date,
+      member_name: nameMap[row.member_id] || row.member_id.slice(0, 8),
+      amount: Number(row.amount) || 0,
+      status: row.status,
+      check_in: row.check_in || null,
+      check_out: row.check_out || null,
+      source: "primary",
+      note: row.note || null,
+    });
+  }
+
+  for (const l of links || []) {
+    const link = l as {
+      time_entry_id: string;
+      share_amount?: number;
+      member_id?: string;
+    };
+    const ent = linkedEntries[link.time_entry_id];
+    if (!ent) continue;
+    const mid = link.member_id || String(ent.member_id || "");
+    const share =
+      link.share_amount != null && Number(link.share_amount) > 0
+        ? Number(link.share_amount)
+        : Number(ent.amount) || 0;
+    lines.push({
+      work_date: String(ent.work_date || ""),
+      member_name: nameMap[mid] || mid.slice(0, 8),
+      amount: share,
+      status: String(ent.status || ""),
+      check_in: (ent.check_in as string) || null,
+      check_out: (ent.check_out as string) || null,
+      source: "shared",
+      note: (ent.note as string) || null,
+    });
+  }
+
+  lines.sort((a, b) => (a.work_date < b.work_date ? 1 : -1));
+  return lines;
+}
