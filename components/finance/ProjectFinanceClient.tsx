@@ -5,6 +5,7 @@
  * P1b เงินโครงการ — ประเภทขยาย · แผนรับ/จ่าย · ฟิลเตอร์ · กราฟ · งบ BOQ
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import FinanceTypePie from "@/components/finance/FinanceTypePie";
 import { createClient } from "@/lib/supabase";
 import { loadUserFeatures, canUse } from "@/lib/features";
 import {
@@ -991,6 +992,9 @@ export default function ProjectFinanceClient({
               </div>
             </div>
           </div>
+
+          <FinanceTypePie entries={entries} />
+
 
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             <div className={card}>

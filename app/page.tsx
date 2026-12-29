@@ -567,6 +567,12 @@ export default function HomePage() {
                   tone: "from-violet-500/20 to-fuchsia-600/10 border-violet-500/25 hover:border-violet-400/40 text-violet-100",
                 },
                 {
+                  label: "การเดินทาง",
+                  hint: "รถ · GPS · ส่งของ",
+                  href: "/fleet",
+                  tone: "from-orange-500/20 to-rose-600/10 border-orange-500/25 hover:border-orange-400/40 text-orange-100",
+                },
+                {
                   label: "เข้างานวันนี้",
                   hint: "ลงเวลา · ลา",
                   href: "/attendance",
@@ -589,6 +595,7 @@ export default function HomePage() {
                             "/org-overview": "org_overview",
                             "/attendance": "attendance",
                             "/my-tasks": "my_tasks",
+                            "/fleet": "fleet_ops",
                             "/guide": "workflow_guide",
                           };
                           const k = map[a.href as string];

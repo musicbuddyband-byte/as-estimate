@@ -5,6 +5,17 @@
  * คุมไซต์ — ภาพรวม · งาน+ปฏิทิน · คน+บทบาท · เหตุการณ์ · รูป
  */
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { postEventToFinance } from "@/lib/event-finance";
+import SiteProjectSummary from "@/components/site/SiteProjectSummary";
+import QcInspectionBoard, { type QcItem, type QcStatus } from "@/components/site/QcInspectionBoard";
+import {
+  fetchQcItems,
+  loadStandardQcChecklist,
+  updateQcItemStatus,
+  addCustomQcItem,
+  appendQcPhoto,
+} from "@/lib/site-qc";
+import type { QcPhotoKind } from "@/components/site/QcInspectionBoard";
 import { createClient } from "@/lib/supabase";
 import { uploadSitePhoto, removeSitePhotoByUrl } from "@/lib/site-storage";
 import {
@@ -279,6 +290,14 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
   const [fCat, setFCat] = useState("");
   const [fGroup, setFGroup] = useState("");
   const [fStatus, setFStatus] = useState<TaskStatus | "">("");
+  const [fMyTasksOnly, setFMyTasksOnly] = useState(false);
+  const [fTaskType, setFTaskType] = useState<string>("");
+  const [taskSearch, setTaskSearch] = useState("");
+  const [taskDensity, setTaskDensity] = useState<"compact" | "full">("compact");
+  const [collapsedTaskGroups, setCollapsedTaskGroups] = useState<Record<string, boolean>>({
+    done: true,
+  });
+  const [meEmail, setMeEmail] = useState("");
   const [fOverdueOnly, setFOverdueOnly] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
@@ -309,6 +328,8 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
 
   // events / photos
   const [evTitle, setEvTitle] = useState("");
+  const [evFinancePayer, setEvFinancePayer] = useState<"" | "company" | "owner">("");
+  const [evFinanceAmount, setEvFinanceAmount] = useState("");
   const [evType, setEvType] = useState("extra_work");
   const [evAmount, setEvAmount] = useState("");
   const [evDetail, setEvDetail] = useState("");
@@ -322,6 +343,8 @@ export default function SiteOpsClient({ projectId }: { projectId: string }) {
     Record<string, { id: string; body: string; author_email: string | null; author_name: string | null; created_at: string }[]>
   >({});
   const [commentDraft, setCommentDraft] = useState<Record<string, string>>({});
+  const [qcItems, setQcItems] = useState<QcItem[]>([]);
+  const [qcLoading, setQcLoading] = useState(false);
   const [missions, setMissions] = useState<
     { id: string; title: string; description: string | null; sort_order: number }[]
   >([]);
@@ -559,14 +582,103 @@ useEffect(() => {
   }, [items]);
 
   const filtered = useMemo(() => {
-    return tasks.filter((t) => {
+    let list = tasks.filter((t) => {
       if (fCat && t.work_category !== fCat) return false;
-      if (fGroup && (t.work_group || "").trim() !== fGroup) return false;
+      if (fGroup && (t.work_group || "") !== fGroup) return false;
       if (fStatus && t.status !== fStatus) return false;
-      if (fOverdueOnly && !isTaskOverdue(t)) return false;
+      if (fOverdueOnly) {
+        const end = t.planned_end;
+        if (!end || t.status === "done" || t.status === "cancelled") return false;
+        if (new Date(end) >= new Date(new Date().toISOString().slice(0, 10))) return false;
+      }
+      if (fTaskType) {
+        const tt = (t.task_type || "normal") as string;
+        if (fTaskType === "material_order" && tt !== "material_order") return false;
+        else if (fTaskType === "transfer" && tt !== "transfer") return false;
+        else if (fTaskType === "inspection" && tt !== "inspection") return false;
+        else if (fTaskType === "work_plan" && tt !== "work_plan") return false;
+        else if (fTaskType === "normal" && tt !== "normal" && tt) return false;
+      }
+      if (fMyTasksOnly && meEmail) {
+        const blob = [
+          (t as any).assignee_email,
+          (t as any).last_actor_email,
+          (t as any).submitted_by_email,
+          t.assignee_name,
+          (t as any).ordered_by_name,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!blob.includes(meEmail.toLowerCase()) && !blob.includes(meEmail.split("@")[0].toLowerCase())) {
+          return false;
+        }
+      }
+      if (taskSearch.trim()) {
+        const q = taskSearch.trim().toLowerCase();
+        const hay = [
+          t.title,
+          t.work_category,
+          t.work_group,
+          t.task_type,
+          t.order_status,
+          t.assignee_name,
+          t.note,
+          t.quantity_note,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [tasks, fCat, fGroup, fStatus, fOverdueOnly]);
+    // ใกล้หมดเวลาก่อน
+    list = [...list].sort((a, b) => {
+      const da = a.planned_end || "9999";
+      const db = b.planned_end || "9999";
+      return String(da).localeCompare(String(db));
+    });
+    return list;
+  }, [tasks, fCat, fGroup, fStatus, fOverdueOnly, fMyTasksOnly, fTaskType, meEmail, taskSearch]);
+
+  const taskGroups = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const todayStr = today.toISOString().slice(0, 10);
+    const weekEnd = new Date(today);
+    weekEnd.setDate(weekEnd.getDate() + 7);
+    const weekStr = weekEnd.toISOString().slice(0, 10);
+
+    type G = { key: string; label: string; tone: string; items: typeof filtered };
+    const buckets: Record<string, G> = {
+      overdue: { key: "overdue", label: "เลยกำหนด", tone: "text-rose-300 border-rose-500/30", items: [] },
+      today: { key: "today", label: "กำหนดวันนี้", tone: "text-amber-200 border-amber-500/30", items: [] },
+      week: { key: "week", label: "ภายใน 7 วัน", tone: "text-sky-200 border-sky-500/30", items: [] },
+      later: { key: "later", label: "ถัดไป", tone: "text-slate-300 border-white/10", items: [] },
+      nodate: { key: "nodate", label: "ไม่มีวันกำหนด", tone: "text-slate-400 border-white/10", items: [] },
+      done: { key: "done", label: "เสร็จแล้ว", tone: "text-emerald-300/80 border-emerald-500/20", items: [] },
+    };
+
+    for (const task of filtered) {
+      if (task.status === "done" || task.status === "cancelled") {
+        buckets.done.items.push(task);
+        continue;
+      }
+      const end = task.planned_end;
+      if (!end) {
+        buckets.nodate.items.push(task);
+        continue;
+      }
+      if (end < todayStr) buckets.overdue.items.push(task);
+      else if (end === todayStr) buckets.today.items.push(task);
+      else if (end <= weekStr) buckets.week.items.push(task);
+      else buckets.later.items.push(task);
+    }
+
+    return Object.values(buckets).filter((g) => g.items.length > 0);
+  }, [filtered]);
+
 
   const subgroupOptions = useMemo(() => {
     const preset = subgroupsForMajor(workCategory);
@@ -835,6 +947,26 @@ useEffect(() => {
       patch.status = "done";
       patch.percent = 100;
       patch.actual_end = new Date().toISOString().slice(0, 10);
+      // เคลียร์ป้ายรอรับของจากทริป — ปุ่มกระพริบต้องหายหลังกดรับของแล้ว
+      const rawNote = String((t as { note?: string | null }).note || "");
+      const stamp = new Date().toLocaleString("th-TH");
+      const doneLine = `✅ รับของแล้ว (${stamp})${actorEmail ? ` · ${actorEmail}` : ""}`;
+      if (rawNote) {
+        const cleaned = rawNote
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(
+            (line) =>
+              line &&
+              !line.includes("ของถึงไซต์แล้ว รอรับของ") &&
+              !line.includes("กำลังจัดส่งจากทริป") &&
+              !line.includes("ทริปถึงไซต์แล้ว")
+          )
+          .join("\n");
+        patch.note = cleaned ? `${cleaned}\n${doneLine}` : doneLine;
+      } else {
+        patch.note = doneLine;
+      }
     } else if (next === "confirmed" || next === "delivering") {
       patch.status = "in_progress";
       patch.percent = next === "confirmed" ? 40 : 70;
@@ -851,16 +983,18 @@ useEffect(() => {
 
     // ซิงก์งานคู่ทุกขั้น (ไม่ใช่แค่ received)
     if (ext.linked_task_id) {
+      const linkPatch: Record<string, unknown> = {
+        order_status: next,
+        status: patch.status || undefined,
+        percent: patch.percent || undefined,
+        actual_end: patch.actual_end || undefined,
+        last_actor_email: actorEmail,
+        updated_at: new Date().toISOString(),
+      };
+      if (patch.note !== undefined) linkPatch.note = patch.note;
       await supabase
         .from("project_tasks")
-        .update({
-          order_status: next,
-          status: patch.status || undefined,
-          percent: patch.percent || undefined,
-          actual_end: patch.actual_end || undefined,
-          last_actor_email: actorEmail,
-          updated_at: new Date().toISOString(),
-        })
+        .update(linkPatch)
         .eq("id", ext.linked_task_id);
     }
 
@@ -1342,12 +1476,20 @@ useEffect(() => {
     const {
       data: { user },
     } = await supabase.auth.getUser();
+    const financeAmt = Number(evFinanceAmount) || Number(evAmount) || 0;
     const payload = {
       project_id: projectId,
       event_type: evType,
       title: evTitle.trim(),
       detail: evDetail.trim() || null,
       amount: Number(evAmount) || 0,
+      finance_payer: evFinancePayer || null,
+      finance_amount: financeAmt || null,
+      finance_status: evFinancePayer
+        ? evFinancePayer === "owner"
+          ? "รอเรียกเก็บ"
+          : "รอชำระเงิน"
+        : null,
       event_date: evDate || new Date().toISOString().slice(0, 10),
       photo_url: evPhoto.trim() || null,
       recorded_by_name: evRecorder.trim() || null,
@@ -1355,23 +1497,71 @@ useEffect(() => {
       created_by: user?.id,
       updated_at: new Date().toISOString(),
     };
-    const { error } = editingEventId
-      ? await supabase
-          .from("project_site_events")
-          .update(payload)
-          .eq("id", editingEventId)
-      : await supabase.from("project_site_events").insert(payload);
-    if (error) setMsg(error.message);
-    else {
-      setEvTitle("");
-      setEvDetail("");
-      setEvAmount("");
-      setEvPhoto("");
-      setEvRecorder("");
-      setEditingEventId(null);
-      setMsg(editingEventId ? "แก้ไขเหตุการณ์แล้ว" : "บันทึกเหตุการณ์แล้ว");
-      await reload();
+
+    let savedId: string | null = editingEventId;
+    let error: { message: string } | null = null;
+
+    if (editingEventId) {
+      const res = await supabase
+        .from("project_site_events")
+        .update(payload)
+        .eq("id", editingEventId);
+      error = res.error;
+    } else {
+      const res = await supabase
+        .from("project_site_events")
+        .insert(payload)
+        .select("id")
+        .maybeSingle();
+      error = res.error;
+      savedId = (res.data as { id?: string } | null)?.id || null;
     }
+
+    if (error) {
+      setMsg(error.message);
+      return;
+    }
+
+    if (
+      savedId &&
+      (evFinancePayer === "company" || evFinancePayer === "owner") &&
+      financeAmt > 0
+    ) {
+      try {
+        await postEventToFinance({
+          projectId,
+          eventId: savedId,
+          title: evTitle.trim(),
+          amount: financeAmt,
+          payer: evFinancePayer,
+          eventDate: payload.event_date,
+        });
+        setMsg(
+          (editingEventId ? "แก้ไขเหตุการณ์แล้ว" : "บันทึกเหตุการณ์แล้ว") +
+            (evFinancePayer === "owner"
+              ? " · สร้างวางแผนรับ (รอเรียกเก็บ) แล้ว"
+              : " · สร้างวางแผนจ่าย (รอชำระ) แล้ว")
+        );
+      } catch (fe: unknown) {
+        setMsg(
+          (editingEventId ? "แก้ไขเหตุการณ์แล้ว" : "บันทึกเหตุการณ์แล้ว") +
+            " แต่ส่งการเงินไม่สำเร็จ: " +
+            (fe instanceof Error ? fe.message : "")
+        );
+      }
+    } else {
+      setMsg(editingEventId ? "แก้ไขเหตุการณ์แล้ว" : "บันทึกเหตุการณ์แล้ว");
+    }
+
+    setEvTitle("");
+    setEvDetail("");
+    setEvAmount("");
+    setEvPhoto("");
+    setEvRecorder("");
+    setEvFinancePayer("");
+    setEvFinanceAmount("");
+    setEditingEventId(null);
+    await reload();
   };
 
   const deleteEvent = async (id: string) => {
@@ -1417,6 +1607,86 @@ useEffect(() => {
     else {
       setCommentDraft((p) => ({ ...p, [eventId]: "" }));
       await loadComments(eventId);
+    }
+  };
+
+  const loadQcItems = async () => {
+    try {
+      setQcLoading(true);
+      const rows = await fetchQcItems(projectId);
+      setQcItems(rows);
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "โหลด QC ไม่สำเร็จ");
+    } finally {
+      setQcLoading(false);
+    }
+  };
+
+  const handleLoadStandardQc = async () => {
+    try {
+      setQcLoading(true);
+      const n = await loadStandardQcChecklist(projectId);
+      setMsg(n ? `โหลดชุดมาตรฐาน ${n} รายการ` : "มีรายการครบตามชุดมาตรฐานแล้ว");
+      await loadQcItems();
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "โหลดชุดมาตรฐานไม่สำเร็จ");
+    } finally {
+      setQcLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === "photos") void loadQcItems();
+  }, [tab, projectId]);
+
+  const handleAddCustomQc = async (draft: {
+    zone: string;
+    category: string;
+    title: string;
+    standard: string;
+  }) => {
+    try {
+      await addCustomQcItem({ projectId, ...draft });
+      setMsg("เพิ่มรายการ QC แล้ว");
+      await loadQcItems();
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "เพิ่ม QC ไม่สำเร็จ");
+    }
+  };
+
+  const handleQcUpload = async (id: string, file: File, kind: QcPhotoKind) => {
+    try {
+      setMsg("กำลังอัปโหลดรูป QC...");
+      const { url } = await uploadSitePhoto({
+        projectId,
+        file,
+        folder: "qc",
+      });
+      await appendQcPhoto(id, { url, kind });
+      await loadQcItems();
+      setMsg("แนบรูป QC แล้ว");
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "อัปโหลดรูป QC ไม่สำเร็จ");
+    }
+  };
+
+  const handleQcStatus = async (id: string, status: QcStatus) => {
+    try {
+      const supabase = createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      const actor =
+        user?.email?.split("@")[0] || user?.email || "ผู้ใช้";
+      let extra: Parameters<typeof updateQcItemStatus>[2] = { actorName: actor };
+      if (status === "rework") {
+        const note = prompt("รายละเอียดที่ต้องแก้ (สั่งแก้)") || "";
+        const who = prompt("ผู้รับผิดชอบแก้", "") || "";
+        extra = { ...extra, rework_note: note, assignee_name: who };
+      }
+      await updateQcItemStatus(id, status, extra);
+      await loadQcItems();
+      setMsg(`อัปเดต QC เป็น「${status}」แล้ว`);
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "อัปเดต QC ไม่สำเร็จ");
     }
   };
 
@@ -1917,7 +2187,7 @@ ${bodyHtml}
             ["people", "คน"],
             ["stock", "ของ"],
             ["events", "งานเพิ่มเติม/เหตุการณ์"],
-            ["photos", "รูป"],
+            ["photos", "QC / รูป"],
             ["report", "รายงานวัน"],
           ] as const
         ).map(([k, lab]) => (
@@ -1944,6 +2214,12 @@ ${bodyHtml}
 
       {tab === "overview" && (
         <div className="space-y-4">
+          <SiteProjectSummary
+            projectId={projectId}
+            projectName={projectName}
+            tasks={tasks}
+            events={events}
+          />
           <div className="rounded-2xl border border-white/10 p-4 grid sm:grid-cols-3 gap-3">
             <div>
               <label className={label}>วันเริ่มงานไซต์</label>
@@ -2614,22 +2890,126 @@ ${bodyHtml}
             </div>
           </div>
 
+          <div className="sticky top-0 z-10 -mx-1 mb-3 space-y-2 rounded-2xl border border-white/10 bg-slate-950/95 p-3 backdrop-blur">
+            <div className="flex flex-wrap gap-2 items-center">
+              <input
+                className="min-w-[180px] flex-1 rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white placeholder:text-slate-500"
+                placeholder="ค้นหางาน ชื่อ / หมวด / ผู้รับ..."
+                value={taskSearch}
+                onChange={(e) => setTaskSearch(e.target.value)}
+              />
+              <div className="flex rounded-xl border border-white/10 overflow-hidden text-xs">
+                <button
+                  type="button"
+                  className={`px-3 py-2 ${taskDensity === "compact" ? "bg-white text-slate-900" : "text-slate-400 hover:bg-white/5"}`}
+                  onClick={() => setTaskDensity("compact")}
+                >
+                  กะทัดรัด
+                </button>
+                <button
+                  type="button"
+                  className={`px-3 py-2 ${taskDensity === "full" ? "bg-white text-slate-900" : "text-slate-400 hover:bg-white/5"}`}
+                  onClick={() => setTaskDensity("full")}
+                >
+                  เต็ม
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 items-center text-xs">
+              <label className="inline-flex items-center gap-1.5 rounded-full border border-white/15 px-3 py-1 cursor-pointer">
+                <input type="checkbox" checked={fMyTasksOnly} onChange={(e) => setFMyTasksOnly(e.target.checked)} />
+                งานของฉัน
+              </label>
+              <select
+                className="rounded-lg border border-white/10 bg-slate-900 px-2 py-1"
+                value={fTaskType}
+                onChange={(e) => setFTaskType(e.target.value)}
+              >
+                <option value="">ทุกประเภทงาน</option>
+                <option value="normal">งานทั่วไป</option>
+                <option value="work_plan">แผนทำงานเป็นขั้น</option>
+                <option value="inspection">แผนตรวจงาน</option>
+                <option value="material_order">สั่งซื้อ/สั่งจอง</option>
+                <option value="transfer">ยืม/คืน/เคลื่อนย้าย</option>
+              </select>
+              <span className="text-slate-500 ml-auto">
+                {filtered.length} งาน
+                {taskSearch.trim() ? " · กรองจากค้นหา" : ""}
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            {taskGroups.map((group) => {
+              const collapsed = !!collapsedTaskGroups[group.key];
+              return (
+                <div key={group.key} className="space-y-2">
+                  <button
+                    type="button"
+                    className={`flex w-full items-center justify-between rounded-xl border bg-black/30 px-3 py-2 text-left text-xs font-medium ${group.tone}`}
+                    onClick={() =>
+                      setCollapsedTaskGroups((prev) => ({
+                        ...prev,
+                        [group.key]: !prev[group.key],
+                      }))
+                    }
+                  >
+                    <span>
+                      {collapsed ? "▶" : "▼"} {group.label}
+                      <span className="ml-2 tabular-nums opacity-80">
+                        ({group.items.length})
+                      </span>
+                    </span>
+                    <span className="text-[10px] opacity-60">
+                      {collapsed ? "ขยาย" : "พับกลุ่ม"}
+                    </span>
+                  </button>
+                  {!collapsed && (
           <ul className="space-y-2">
-            {filtered.map((t) => {
+            {group.items.map((t) => {
               const overdue = isTaskOverdue(t);
               const list = itemsByTask.get(t.id) || [];
               const open = expandTaskId === t.id;
+              const showDetail = taskDensity === "full" || open;
+              const awaitRecv =
+                t.order_status !== "received" &&
+                ((t.note || "").includes("ของถึงไซต์แล้ว รอรับของ") ||
+                  ((t.note || "").includes("รอรับของ") &&
+                    !(t.note || "").includes("รับของแล้ว")));
+              const dueSoon =
+                !overdue &&
+                t.planned_end &&
+                t.status !== "done" &&
+                (() => {
+                  const d = new Date(t.planned_end + "T00:00:00");
+                  const now = new Date();
+                  now.setHours(0, 0, 0, 0);
+                  const diff = (d.getTime() - now.getTime()) / 86400000;
+                  return diff >= 0 && diff <= 2;
+                })();
               return (
                 <li
                   key={t.id}
-                  className={`rounded-2xl border p-3 text-sm ${
-                    overdue ? "border-red-500/40 bg-red-500/5" : "border-white/10"
+                  className={`rounded-2xl border text-sm overflow-hidden ${
+                    overdue
+                      ? "border-red-500/50 bg-red-500/5 border-l-4 border-l-red-500"
+                      : awaitRecv
+                        ? "border-orange-500/40 bg-orange-500/5 border-l-4 border-l-orange-500"
+                        : dueSoon
+                          ? "border-amber-500/40 bg-amber-500/5 border-l-4 border-l-amber-400"
+                          : "border-white/10"
                   }`}
                 >
-                  <div className="flex flex-wrap justify-between gap-2">
-                    <div className="space-y-1 min-w-0">
+                  <button
+                    type="button"
+                    className="flex w-full flex-wrap items-center justify-between gap-2 p-3 text-left hover:bg-white/[0.03]"
+                    onClick={() =>
+                      setExpandTaskId(open ? null : t.id)
+                    }
+                  >
+                    <div className="space-y-1 min-w-0 flex-1">
                       <div className="font-medium flex flex-wrap gap-1.5 items-center">
-                        <span>{t.title}</span>
+                        <span className="text-slate-200">{t.title}</span>
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/10">{t.work_category}</span>
                         {t.work_group && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200">{t.work_group}</span>
@@ -2645,8 +3025,22 @@ ${bodyHtml}
                           </span>
                         )}
                         {t.order_status && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-100">
-                            {ORDER_STATUS_LABEL[t.order_status] || t.order_status}
+                          <span
+                            className={
+                              t.order_status !== "received" &&
+                              (t.note || "").includes("ของถึงไซต์แล้ว รอรับของ")
+                                ? "ml-1 rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-semibold text-white animate-pulse"
+                                : t.order_status === "received"
+                                  ? "ml-1 rounded bg-emerald-600/80 px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                                  : "ml-1 rounded bg-slate-700/80 px-1.5 py-0.5 text-[10px] text-slate-200"
+                            }
+                          >
+                            {t.order_status === "received"
+                              ? "รับของแล้ว"
+                              : t.order_status !== "received" &&
+                                  (t.note || "").includes("ของถึงไซต์แล้ว รอรับของ")
+                                ? "🟠 ของถึงแล้ว · รอรับของ"
+                                : ORDER_STATUS_LABEL[t.order_status] || t.order_status}
                           </span>
                         )}
                       </div>
@@ -2667,6 +3061,17 @@ ${bodyHtml}
                         {t.assignee_name ? ` · รับ ${t.assignee_name}` : ""}
                       </div>
                     </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs tabular-nums text-slate-400">
+                        {t.percent ?? 0}%
+                      </span>
+                      <span className="text-slate-500 text-xs">
+                        {showDetail ? "▾" : "▸"}
+                      </span>
+                    </div>
+                  </button>
+                  {showDetail && (
+                  <div className="space-y-2 border-t border-white/5 px-3 pb-3 pt-2">
                     {taskAttachments.filter((a) => a.task_id === t.id).length > 0 && (
                       <div className="flex flex-wrap gap-2 px-1 pb-1">
                         {taskAttachments
@@ -2781,18 +3186,44 @@ ${bodyHtml}
                           </label>
                         )}
                       {t.task_type === "material_order" &&
-                        (["planned", "confirmed", "delivering", "received"] as OrderStatus[]).map((s) => (
+                        (["planned", "confirmed", "delivering", "received"] as OrderStatus[]).map((s) => {
+                          const awaitRecv =
+                            t.order_status !== "received" &&
+                            ((t.note || "").includes("ของถึงไซต์แล้ว รอรับของ") ||
+                              ((t.note || "").includes("รอรับของ") &&
+                                !(t.note || "").includes("รับของแล้ว")));
+                          const isDeliveringHighlight =
+                            s === "delivering" &&
+                            (t.order_status === "delivering" || awaitRecv);
+                          const isActive = t.order_status === s;
+                          return (
                           <button
                             key={s}
                             type="button"
                             onClick={() => void setOrderStatusQuick(t, s)}
                             className={`text-[10px] px-2 py-1 rounded-lg border ${
-                              t.order_status === s ? "border-amber-500 text-amber-100" : "border-white/10 text-slate-400"
+                              s === "received" && awaitRecv && t.order_status !== "received"
+                                ? "border-orange-400/50 text-orange-200/80 border-dashed"
+                                : isDeliveringHighlight
+                                  ? "border-orange-500 bg-orange-600/30 text-orange-100 font-semibold ring-1 ring-orange-400/40"
+                                  : isActive
+                                    ? "border-amber-500 text-amber-100"
+                                    : "border-white/10 text-slate-400"
                             }`}
+                            title={
+                              s === "delivering" && awaitRecv
+                                ? "ของถึงไซต์แล้ว — รอกดรับของเมื่อตรวจนับครบ"
+                                : s === "received" && awaitRecv
+                                  ? "กดเมื่อตรวจรับของจริงเท่านั้น"
+                                  : undefined
+                            }
                           >
-                            {ORDER_STATUS_LABEL[s]}
+                            {s === "delivering" && awaitRecv && t.order_status !== "received"
+                              ? "🟠 ของถึงแล้ว · รอรับของ"
+                              : ORDER_STATUS_LABEL[s]}
                           </button>
-                        ))}
+                          );
+                        })}
                       {t.task_type === "transfer" &&
                         TRANSFER_STATUS_BY_KIND[
                           ((t as ProjectTask & { transfer_kind?: TransferKind }).transfer_kind as TransferKind) || "move"
@@ -2876,7 +3307,6 @@ ${bodyHtml}
                         ลบ
                       </button>
                     </div>
-                  </div>
                   {/* รูปหลักฐานที่แนบกับงาน */}
                   {evidence.filter((ev) => ev.task_id === t.id).length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-2 border-t border-white/5 pt-2">
@@ -3021,10 +3451,17 @@ ${bodyHtml}
                       )}
                     </ul>
                   )}
+                  </div>
+                  )}
                 </li>
               );
             })}
           </ul>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -5298,6 +5735,33 @@ ${bodyHtml}
               <label className={label}>จำนวนเงิน (ถ้ามี)</label>
               <input className={input} type="number" value={evAmount} onChange={(e) => setEvAmount(e.target.value)} />
             </div>
+            <div>
+              <label className={label}>สถานะการเงิน</label>
+              <select
+                className={input}
+                value={evFinancePayer}
+                onChange={(e) =>
+                  setEvFinancePayer(e.target.value as "" | "company" | "owner")
+                }
+              >
+                <option value="">ไม่ผูกการเงิน</option>
+                <option value="company">บริษัทจ่าย → วางแผนจ่าย (รอชำระ)</option>
+                <option value="owner">เจ้าของโครงการจ่าย → วางแผนรับ (รอเรียกเก็บ)</option>
+              </select>
+            </div>
+            <div>
+              <label className={label}>ยอดส่งการเงิน (บาท)</label>
+              <input
+                className={input}
+                type="number"
+                value={evFinanceAmount}
+                onChange={(e) => setEvFinanceAmount(e.target.value)}
+                placeholder={evAmount ? `ใช้ยอด ${evAmount} ถ้าเว้นว่าง` : "ระบุยอด"}
+              />
+              <p className="mt-1 text-[10px] text-slate-500">
+                เว้นว่าง = ใช้จำนวนเงินด้านบน · ส่งเข้าหน้าการเงินเมื่อบันทึก
+              </p>
+            </div>
             <div className="sm:col-span-2">
               <label className={label}>หัวข้อ *</label>
               <input className={input} value={evTitle} onChange={(e) => setEvTitle(e.target.value)} />
@@ -5534,6 +5998,30 @@ ${bodyHtml}
 
       {tab === "photos" && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-400">
+              ตรวจบ้านระหว่างก่อสร้าง — แยกจากโจทย์ถ่ายรูปด้านล่าง
+            </p>
+            <button
+              type="button"
+              className={btn}
+              disabled={qcLoading}
+              onClick={() => void handleLoadStandardQc()}
+            >
+              {qcLoading ? "กำลังโหลด..." : "โหลดชุดมาตรฐาน QC"}
+            </button>
+          </div>
+          <QcInspectionBoard
+            projectName={projectName}
+            items={qcItems}
+            busy={qcLoading}
+            onStatusChange={(id, st) => void handleQcStatus(id, st)}
+            onAddCustom={(d) => void handleAddCustomQc(d)}
+            onUploadPhoto={(id, file, kind) => void handleQcUpload(id, file, kind)}
+          />
+          <div className="border-t border-white/10 pt-4">
+            <p className="text-sm font-medium text-white mb-2">โจทย์ถ่ายรูป / ภารกิจภาพ</p>
+          </div>
           <p className="text-xs text-slate-400">
             ภาพถ่ายจุดสำคัญ — ตั้งโจทย์ (ภารกิจ) แล้วให้ทีมถ่ายเก็บตามรายการ · พิมพ์รายงานได้
           </p>

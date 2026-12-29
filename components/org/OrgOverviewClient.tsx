@@ -1,6 +1,7 @@
 "use client";
 
 import FeatureGate from "@/components/FeatureGate";
+import OrgFleetCrewStatus from "@/components/fleet/OrgFleetCrewStatus";
 import { createClient } from "@/lib/supabase";
 import { loadUserFeatures, assertFeature } from "@/lib/features";
 
@@ -356,6 +357,12 @@ function OrgOverviewClientInner() {
       </div>
 
       {/* ตัวกรอง */}
+      {orgId && (
+        <div className="rounded-2xl border border-white/10 bg-slate-900/40 p-4">
+          <OrgFleetCrewStatus organizationId={orgId} />
+        </div>
+      )}
+
       <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-4 space-y-3">
         <div className="flex flex-wrap gap-2 text-xs">
           {(
