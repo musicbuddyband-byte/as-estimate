@@ -630,13 +630,7 @@ export default function AppSidebar({ projectId, projectName }: Props) {
                   locked={!featOk("project_docs")}
                   onClick={() => goFeat("project_docs", `/projects/${projectId}/docs`)}
                 />
-                <NavItem
-                  indent
-                  active={isActive(`/projects/${projectId}/progress`)}
-                  label="หน้างาน (progress)"
-                  locked={!featOk("site_progress")}
-                  onClick={() => goFeat("site_progress", `/projects/${projectId}/progress`)}
-                />
+                                
               </NavGroup>
             </div>
           </>
