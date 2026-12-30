@@ -551,3 +551,172 @@ export async function fetchMyOrgPeopleSeats(): Promise<
 
   return result;
 }
+
+
+/** ฟีเจอร์ที่แอดมินบริษัทเปิด/ปิดให้พนักงานได้ (ชั้น org) */
+export const ORG_FEATURE_TOGGLES: { key: string; label: string; group: string }[] = [
+  { key: "site_ops", label: "ควบคุมหน้างาน", group: "โปรเจกต์" },
+  { key: "site_finance", label: "งานการเงินโครงการ", group: "โปรเจกต์" },
+  { key: "project_docs", label: "เอกสารโครงการ", group: "โปรเจกต์" },
+  { key: "site_qc", label: "QC / รูปตรวจงาน", group: "โปรเจกต์" },
+  { key: "site_materials", label: "แท็บของ · วัสดุ/เครื่องมือ", group: "โปรเจกต์" },
+  { key: "site_boq_compare", label: "เปรียบเทียบต้นทุน / BOQ", group: "โปรเจกต์" },
+  { key: "site_daily_report", label: "รายงานวัน", group: "โปรเจกต์" },
+  { key: "site_summary_report", label: "สรุปรายงานโปรเจกต์", group: "โปรเจกต์" },
+  { key: "attendance", label: "เข้างานวันนี้", group: "ทีม" },
+  { key: "my_tasks", label: "งานของฉัน", group: "ทีม" },
+  { key: "fleet_ops", label: "รถ & การเดินทาง", group: "ทีม" },
+  { key: "org_overview", label: "ภาพรวมบริษัท", group: "องค์กร" },
+  { key: "org_master", label: "คลังวัสดุบริษัท", group: "องค์กร" },
+  { key: "org_master_std", label: "ออกแบบต้นทุนบริษัท", group: "องค์กร" },
+  { key: "org_payroll", label: "การเงิน · ค่าแรง (นักบัญชี)", group: "องค์กร" },
+];
+
+export type OrgMemberFeatureRow = {
+  feature_key: string;
+  enabled: boolean;
+  can_edit: boolean;
+};
+
+/** โหลดสิทธิ์ฟีเจอร์ในบริษัทของสมาชิก 1 คน */
+export async function fetchOrgMemberFeatures(
+  organizationId: string,
+  userId: string
+): Promise<Record<string, OrgMemberFeatureRow>> {
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("org_member_features")
+    .select("feature_key, enabled, can_edit")
+    .eq("organization_id", organizationId)
+    .eq("user_id", userId);
+  if (error) {
+    // ตารางยังไม่มี — คืนค่าว่าง (fail-open ตอนใช้งาน)
+    console.warn("fetchOrgMemberFeatures", error.message);
+    return {};
+  }
+  const map: Record<string, OrgMemberFeatureRow> = {};
+  for (const r of data || []) {
+    const row = r as OrgMemberFeatureRow;
+    map[row.feature_key] = {
+      feature_key: row.feature_key,
+      enabled: row.enabled !== false,
+      can_edit: row.can_edit !== false,
+    };
+  }
+  return map;
+}
+
+/** บันทึกสวิตช์ฟีเจอร์หนึ่งคีย์ */
+export async function upsertOrgMemberFeature(opts: {
+  organizationId: string;
+  userId: string;
+  featureKey: string;
+  enabled: boolean;
+  canEdit?: boolean;
+}) {
+  const supabase = createClient();
+  const payload = {
+    organization_id: opts.organizationId,
+    user_id: opts.userId,
+    feature_key: opts.featureKey,
+    enabled: opts.enabled,
+    can_edit: opts.canEdit !== false,
+    updated_at: new Date().toISOString(),
+  };
+  const { error } = await supabase.from("org_member_features").upsert(payload, {
+    onConflict: "organization_id,user_id,feature_key",
+  });
+  if (error) throw new Error(error.message);
+}
+
+/** เซ็ตหลายคีย์พร้อมกัน (เทมเพลตบทบาท) */
+export async function applyOrgFeatureTemplate(opts: {
+  organizationId: string;
+  userId: string;
+  template: "viewer" | "foreman" | "accountant" | "full";
+}) {
+  const presets: Record<string, { enabled: boolean; can_edit: boolean }> = {};
+  const all = ORG_FEATURE_TOGGLES.map((x) => x.key);
+  for (const k of all) {
+    presets[k] = { enabled: true, can_edit: true };
+  }
+  if (opts.template === "viewer") {
+    for (const k of all) presets[k] = { enabled: true, can_edit: false };
+    presets["org_payroll"] = { enabled: false, can_edit: false };
+    presets["org_master"] = { enabled: false, can_edit: false };
+    presets["org_master_std"] = { enabled: false, can_edit: false };
+  } else if (opts.template === "foreman") {
+    for (const k of all) presets[k] = { enabled: false, can_edit: false };
+    for (const k of [
+      "site_ops",
+      "site_materials",
+      "site_daily_report",
+      "site_qc",
+      "my_tasks",
+      "attendance",
+      "fleet_ops",
+    ]) {
+      presets[k] = { enabled: true, can_edit: true };
+    }
+  } else if (opts.template === "accountant") {
+    for (const k of all) presets[k] = { enabled: false, can_edit: false };
+    for (const k of [
+      "site_finance",
+      "org_payroll",
+      "org_overview",
+      "site_boq_compare",
+      "project_docs",
+    ]) {
+      presets[k] = { enabled: true, can_edit: true };
+    }
+  }
+  // full = เปิดหมด แก้ได้
+
+  for (const [featureKey, v] of Object.entries(presets)) {
+    await upsertOrgMemberFeature({
+      organizationId: opts.organizationId,
+      userId: opts.userId,
+      featureKey,
+      enabled: v.enabled,
+      canEdit: v.can_edit,
+    });
+  }
+}
+
+/**
+ * สิทธิ์ฟีเจอร์ที่มีผล: แพ็กเกจระบบ ∩ สิทธิ์บริษัท
+ * - แพ็กเกจ false → ปิด
+ * - org แถว enabled false → ปิด
+ * - ไม่มีแถว org → เปิด (จนกว่าแอดมินบริษัทจะปิด)
+ */
+export function mergePlatformAndOrgFeatures(
+  platform: Record<string, boolean | undefined>,
+  org: Record<string, OrgMemberFeatureRow>
+): Record<string, boolean | undefined> {
+  const keys = new Set([...Object.keys(platform), ...Object.keys(org)]);
+  const out: Record<string, boolean | undefined> = { ...platform };
+  for (const k of keys) {
+    const p = platform[k];
+    const o = org[k];
+    if (p === false) {
+      out[k] = false;
+      continue;
+    }
+    if (o && o.enabled === false) {
+      out[k] = false;
+      continue;
+    }
+    if (p === true || (o && o.enabled)) out[k] = true;
+  }
+  return out;
+}
+
+export function orgCanEditFeature(
+  org: Record<string, OrgMemberFeatureRow>,
+  key: string
+): boolean {
+  const row = org[key];
+  if (!row) return true;
+  if (row.enabled === false) return false;
+  return row.can_edit !== false;
+}

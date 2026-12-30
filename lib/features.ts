@@ -20,6 +20,13 @@ export const FEATURE_CATALOG = [
   { key: "site_progress", label: "ความคืบหน้า / งานหน้างาน" },
   { key: "site_finance", label: "งานการเงินโครงการ" },
   { key: "project_docs", label: "เอกสารโครงการ" },
+  { key: "site_qc", label: "QC / รูปตรวจงานก่อสร้าง" },
+  { key: "site_summary_report", label: "สรุปรายงานโปรเจกต์" },
+  { key: "site_boq_compare", label: "เปรียบเทียบต้นทุน / BOQ" },
+  { key: "site_daily_report", label: "รายงานวัน + พิมพ์ PDF" },
+  { key: "site_calendar", label: "ปฏิทินงาน / ไทม์ไลน์" },
+  { key: "site_materials", label: "แท็บของ (วัสดุ · เครื่องมือ)" },
+  { key: "site_tools_board", label: "บอร์ดเครื่องมือกลาง" },
   { key: "org_master", label: "คลังวัสดุบริษัท" },
   { key: "org_master_std", label: "ออกแบบต้นทุนบริษัท" },
   { key: "org_overview", label: "ภาพรวมบริษัท" },
@@ -28,6 +35,12 @@ export const FEATURE_CATALOG = [
   { key: "attendance", label: "เข้างานวันนี้" },
   { key: "my_tasks", label: "งานของฉัน" },
   { key: "labor_worklog", label: "แรงงาน & Work log" },
+  { key: "workflow_guide", label: "ลำดับการใช้งาน" },
+  { key: "fleet_ops", label: "รถ & การเดินทาง" },
+  { key: "fleet_vehicles", label: "ข้อมูลรถ / ทะเบียน" },
+  { key: "fleet_inspect", label: "ตรวจสภาพรถ" },
+  { key: "fleet_fuel", label: "เติมน้ำมัน · กระเป๋าน้ำมัน" },
+  { key: "fleet_live_board", label: "บอร์ดสถานะรถ/พนักงาน" },
   { key: "material_csv_import", label: "นำเข้า CSV คลังวัสดุ" },
   { key: "material_excel_template", label: "ดาวน์โหลดแม่แบบ Excel" },
   { key: "material_csv_template", label: "แม่แบบ CSV" },
@@ -36,17 +49,18 @@ export const FEATURE_CATALOG = [
   { key: "material_costing", label: "คำนวณต้นทุนวัสดุ" },
   { key: "material_issue", label: "ควบคุมเบิกจ่ายวัสดุ" },
   { key: "tool_stock", label: "สต็อกเครื่องมือ · ไซต์" },
-  { key: "workflow_guide", label: "ลำดับการใช้งาน" },
 ] as const;
 
 export const FEATURE_ALIASES: Record<string, string[]> = {
-  site_ops: ["site_progress"],
+  site_ops: ["site_progress", "site_materials", "site_calendar", "site_daily_report"],
   site_progress: ["site_ops"],
   project_docs: ["docs", "site_docs"],
   org_overview: ["org_dashboard"],
   attendance: ["labor_worklog"],
   boq_view: ["boq_export_excel", "boq_export_pdf"],
   calc_architecture: ["calc_arch"],
+  fleet_ops: ["fleet_vehicles", "fleet_inspect", "fleet_fuel", "fleet_live_board"],
+  site_qc: ["project_docs"],
 };
 
 export const ROUTE_FEATURE_RULES: { match: RegExp; key: string }[] = [
@@ -56,6 +70,8 @@ export const ROUTE_FEATURE_RULES: { match: RegExp; key: string }[] = [
   { match: /^\/attendance/, key: "attendance" },
   { match: /^\/my-tasks/, key: "my_tasks" },
   { match: /^\/guide/, key: "workflow_guide" },
+  { match: /^\/fleet/, key: "fleet_ops" },
+  { match: /^\/org-fleet/, key: "fleet_ops" },
   { match: /\/projects\/[^/]+\/site/, key: "site_ops" },
   { match: /\/projects\/[^/]+\/finance/, key: "site_finance" },
   { match: /\/projects\/[^/]+\/docs/, key: "project_docs" },
@@ -173,6 +189,40 @@ export async function loadUserFeatures(
 }
 
 /** ตรวจสิทธิ์สร้างโปรเจกต์ + โควต้า (ถ้ามี) */
+
+/**
+ * โหลดสิทธิ์ที่มีผล = แพ็กเกจระบบ ∩ สิทธิ์บริษัท (org_member_features)
+ * ใช้เมื่อรู้ organizationId
+ */
+export async function loadEffectiveFeatures(
+  userId: string,
+  organizationId?: string | null
+): Promise<{ features: FeatureMap }> {
+  const base = await loadUserFeatures(userId);
+  if (!organizationId) return base;
+  try {
+    const { createClient } = await import("@/lib/supabase");
+    const supabase = createClient();
+    const { data } = await supabase
+      .from("org_member_features")
+      .select("feature_key, enabled")
+      .eq("organization_id", organizationId)
+      .eq("user_id", userId);
+    if (!data?.length) return base;
+    const features: FeatureMap = { ...base.features };
+    for (const row of data) {
+      const r = row as { feature_key: string; enabled: boolean };
+      if (r.enabled === false) {
+        features[r.feature_key] = false;
+      }
+    }
+    return { features };
+  } catch (e) {
+    console.warn("loadEffectiveFeatures org merge", e);
+    return base;
+  }
+}
+
 export async function canCreateProject(
   userId: string,
   features?: FeatureMap | null

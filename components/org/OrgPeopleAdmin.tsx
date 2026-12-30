@@ -14,9 +14,14 @@ import {
   grantPersonProjectAccess,
   revokePersonProjectAccess,
   fetchOrgProjectsWithPersonAccess,
+  fetchOrgMemberFeatures,
+  upsertOrgMemberFeature,
+  applyOrgFeatureTemplate,
+  ORG_FEATURE_TOGGLES,
   ORG_ROLE_LABEL,
   type OrgRegisteredMember,
   type OrgRole,
+  type OrgMemberFeatureRow,
 } from "@/lib/site-org-people";
 
 const ORG_ROLES: OrgRole[] = ["owner", "admin", "member", "viewer"];
@@ -39,6 +44,10 @@ function OrgPeopleAdminInner({
   const [dailyWage, setDailyWage] = useState("0");
   const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [orgFeats, setOrgFeats] = useState<
+    Record<string, OrgMemberFeatureRow>
+  >({});
+  const [featBusy, setFeatBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -190,6 +199,68 @@ function OrgPeopleAdminInner({
   const select =
     "w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/30";
 
+
+  const toggleOrgFeature = async (key: string, field: "enabled" | "can_edit") => {
+    if (!selected) return;
+    const cur = orgFeats[key] || {
+      feature_key: key,
+      enabled: true,
+      can_edit: true,
+    };
+    const next = {
+      ...cur,
+      [field]: field === "enabled" ? !cur.enabled : !cur.can_edit,
+    };
+    // ถ้าปิด enabled → can_edit บังคับ false ใน UI
+    if (field === "enabled" && !next.enabled) next.can_edit = false;
+    setOrgFeats((m) => ({ ...m, [key]: next }));
+    try {
+      setFeatBusy(true);
+      await upsertOrgMemberFeature({
+        organizationId,
+        userId: selected.userId,
+        featureKey: key,
+        enabled: next.enabled,
+        canEdit: next.can_edit,
+      });
+      setMsg(
+        `${next.enabled ? "เปิด" : "ปิด"}「${
+          ORG_FEATURE_TOGGLES.find((x) => x.key === key)?.label || key
+        }」แล้ว`
+      );
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "บันทึกสิทธิ์ไม่สำเร็จ");
+      // rollback
+      void fetchOrgMemberFeatures(organizationId, selected.userId).then(
+        setOrgFeats
+      );
+    } finally {
+      setFeatBusy(false);
+    }
+  };
+
+  const applyTemplate = async (
+    template: "viewer" | "foreman" | "accountant" | "full"
+  ) => {
+    if (!selected) return;
+    try {
+      setFeatBusy(true);
+      await applyOrgFeatureTemplate({
+        organizationId,
+        userId: selected.userId,
+        template,
+      });
+      const m = await fetchOrgMemberFeatures(organizationId, selected.userId);
+      setOrgFeats(m);
+      setMsg(`ใช้เทมเพลต「${template}」แล้ว`);
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "ใช้เทมเพลตไม่สำเร็จ");
+    } finally {
+      setFeatBusy(false);
+    }
+  };
+
+
   return (
     <div className="relative overflow-hidden rounded-[1.5rem] border border-white/[0.08] bg-gradient-to-br from-slate-900/90 via-[#0c1220]/95 to-slate-950/90 p-5 shadow-xl shadow-black/25 backdrop-blur-sm space-y-4">
       <div className="pointer-events-none absolute -right-16 -top-16 h-40 w-40 rounded-full bg-sky-500/10 blur-3xl" />
@@ -202,7 +273,7 @@ function OrgPeopleAdminInner({
         </h3>
         <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
           เลือกจากอีเมลที่ลงทะเบียน → ชื่อดึงอัตโนมัติ · ตั้งบทบาท / ตำแหน่ง /
-          ค่าแรง / โปรเจกต์ที่เข้าได้
+          ค่าแรง / โปรเจกต์ที่เข้าได้ / สิทธิ์ฟีเจอร์ในบริษัท
         </p>
       </div>
 
@@ -373,6 +444,87 @@ function OrgPeopleAdminInner({
                         </label>
                       </li>
                     ))}
+                  </ul>
+                </div>
+
+                <div className="border-t border-slate-800 pt-3 space-y-2">
+                  <div className="text-[11px] text-slate-400">
+                    สิทธิ์ฟีเจอร์ในบริษัท (แยกจากแพ็กเกจระบบ)
+                  </div>
+                  <p className="text-[10px] text-slate-500 leading-relaxed">
+                    ปิด = พนักงานใช้โมดูลนั้นไม่ได้ · 「แก้ไข」= บันทึก/ลบได้
+                    (ปิดแล้วเหลือดูอย่างเดียวถ้ายังเปิดโมดูล)
+                    · ไม่ทับสิทธิ์แพ็กเกจที่แอดมินแพลตฟอร์มปิดไว้
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ["viewer", "Viewer ดูอย่างเดียว"],
+                        ["foreman", "โฟร์แมน"],
+                        ["accountant", "บัญชี"],
+                        ["full", "เต็มสิทธิ์"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        disabled={featBusy}
+                        className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px] text-slate-300 hover:bg-white/10 disabled:opacity-40"
+                        onClick={() => void applyTemplate(id)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <ul className="max-h-56 space-y-1 overflow-y-auto rounded-xl border border-white/10 bg-black/25 p-2">
+                    {ORG_FEATURE_TOGGLES.map((f) => {
+                      const row = orgFeats[f.key] || {
+                        feature_key: f.key,
+                        enabled: true,
+                        can_edit: true,
+                      };
+                      return (
+                        <li
+                          key={f.key}
+                          className="flex flex-wrap items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-white/5"
+                        >
+                          <span className="min-w-0 flex-1 text-[11px] text-slate-200">
+                            <span className="text-[9px] text-slate-500 mr-1">
+                              {f.group}
+                            </span>
+                            {f.label}
+                          </span>
+                          <label className="flex items-center gap-1 text-[10px] text-slate-400 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={row.enabled}
+                              disabled={featBusy}
+                              onChange={() =>
+                                void toggleOrgFeature(f.key, "enabled")
+                              }
+                            />
+                            ใช้ได้
+                          </label>
+                          <label
+                            className={`flex items-center gap-1 text-[10px] cursor-pointer ${
+                              row.enabled
+                                ? "text-slate-400"
+                                : "text-slate-600"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={row.enabled && row.can_edit}
+                              disabled={featBusy || !row.enabled}
+                              onChange={() =>
+                                void toggleOrgFeature(f.key, "can_edit")
+                              }
+                            />
+                            แก้ไข
+                          </label>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               </>
