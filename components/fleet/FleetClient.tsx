@@ -31,6 +31,16 @@ import {
   getVehicleFuelBalance,
   allocateFuelToProject,
   reverseFuelLedgerEntry,
+  setTripOnBreak,
+  rerouteTrip,
+  addDeliveryLeg,
+  cancelTripLeg,
+  continueTripLeg,
+  sortOpenTripsForQueue,
+  moveTripQueueDown,
+  moveTripQueueUp,
+  tripIsOnBreak,
+  tripRerouteSummary,
   type FuelLedgerRow,
   PURPOSE_LABEL,
   TRIP_STATUS_LABEL,
@@ -98,6 +108,21 @@ export default function FleetClient({
   const [fuelVehicleId, setFuelVehicleId] = useState("");
   const [fuelBal, setFuelBal] = useState(0);
   const [fuelLedger, setFuelLedger] = useState<FuelLedgerRow[]>([]);
+  const [legPanel, setLegPanel] = useState<{
+    tripId: string;
+    vehicleId: string;
+  } | null>(null);
+  const [legForm, setLegForm] = useState({
+    to_project_id: "",
+    purpose: "deliver" as TripPurpose,
+    linked_task_id: "",
+  });
+  const [legTasks, setLegTasks] = useState<
+    { id: string; title: string; order_status?: string }[]
+  >([]);
+  const [tripViewFilter, setTripViewFilter] = useState<"all" | "mine">("all");
+  const [tripVehicleFilter, setTripVehicleFilter] = useState<string>("");
+  const [myUserId, setMyUserId] = useState<string | null>(null);
   const [fuelForm, setFuelForm] = useState({
     amount: "",
     liters: "",
@@ -200,6 +225,18 @@ export default function FleetClient({
       .then(setTaskOpts)
       .catch(() => setTaskOpts([]));
   }, [tForm.to_project_id, tForm.purpose]);
+
+  useEffect(() => {
+    const pid = legForm.to_project_id;
+    if (!pid || !legPanel) {
+      setLegTasks([]);
+      return;
+    }
+    listTasksForTrip({ projectId: pid, purpose: legForm.purpose })
+      .then((rows) => setLegTasks(rows as any))
+      .catch(() => setLegTasks([]));
+  }, [legForm.to_project_id, legForm.purpose, legPanel]);
+
 
   const loadFuelPanel = async (vid: string) => {
     if (!vid) {
@@ -473,6 +510,65 @@ export default function FleetClient({
     { id: "inspect" as const, label: "ตรวจสภาพรถ" },
     { id: "fuel" as const, label: "เติมน้ำมัน" },
   ];
+
+
+
+  /** คิวเปิดต่อคัน: ใหม่สุด = อันดับ 1 (ขาปัจจุบัน) */
+  const rankedTripCards = useMemo(() => {
+    let list = [...trips];
+    if (tripVehicleFilter) {
+      list = list.filter((tr) => tr.vehicle_id === tripVehicleFilter);
+    }
+    if (tripViewFilter === "mine" && myUserId) {
+      const myVehicleIds = new Set(
+        vehicles
+          .filter((v) => v.caretaker_user_id === myUserId)
+          .map((v) => v.id)
+      );
+      list = list.filter(
+        (tr) =>
+          myVehicleIds.has(tr.vehicle_id) ||
+          tr.last_status_by_user_id === myUserId
+      );
+    }
+    // group by vehicle
+    const byV = new Map<string, VehicleTrip[]>();
+    for (const tr of list) {
+      const arr = byV.get(tr.vehicle_id) || [];
+      arr.push(tr);
+      byV.set(tr.vehicle_id, arr);
+    }
+    type Card = {
+      trip: VehicleTrip;
+      queueRank: number | null; // null = จบแล้ว
+      openCount: number;
+      isActive: boolean;
+    };
+    const cards: Card[] = [];
+    for (const [, arr] of byV) {
+      const open = sortOpenTripsForQueue(arr);
+      const openIds = new Map(open.map((t, i) => [t.id, i + 1]));
+      const sortedAll = [...arr].sort((a, b) => {
+        const ra = openIds.get(a.id) ?? 999;
+        const rb = openIds.get(b.id) ?? 999;
+        if (ra !== rb) return ra - rb;
+        return (
+          new Date(b.created_at || 0).getTime() -
+          new Date(a.created_at || 0).getTime()
+        );
+      });
+      for (const tr of sortedAll) {
+        const rank = openIds.get(tr.id) ?? null;
+        cards.push({
+          trip: tr,
+          queueRank: rank,
+          openCount: open.length,
+          isActive: rank === 1,
+        });
+      }
+    }
+    return cards;
+  }, [trips, tripViewFilter, tripVehicleFilter, vehicles, myUserId]);
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 px-4 py-6">
@@ -1447,30 +1543,203 @@ export default function FleetClient({
                 </div>
               </div>
 
+              <div className="flex flex-wrap gap-2 items-center mb-3">
+                <div className="flex rounded-xl border border-slate-200 overflow-hidden text-xs">
+                  <button
+                    type="button"
+                    className={`px-3 py-1.5 ${tripViewFilter === "all" ? "bg-slate-900 text-white" : "bg-white text-slate-600"}`}
+                    onClick={() => setTripViewFilter("all")}
+                  >
+                    รถทุกคัน
+                  </button>
+                  <button
+                    type="button"
+                    className={`px-3 py-1.5 ${tripViewFilter === "mine" ? "bg-slate-900 text-white" : "bg-white text-slate-600"}`}
+                    onClick={() => setTripViewFilter("mine")}
+                  >
+                    รถ/ทริปของฉัน
+                  </button>
+                </div>
+                <select
+                  className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+                  value={tripVehicleFilter}
+                  onChange={(e) => setTripVehicleFilter(e.target.value)}
+                >
+                  <option value="">ทุกรถ</option>
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.plate_number}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[11px] text-slate-500 ml-auto">
+                  {rankedTripCards.length} รายการ
+                </span>
+              </div>
+
               <div className="space-y-3">
-                {trips.map((tr) => {
+                {rankedTripCards.map(({ trip: tr, queueRank, openCount, isActive }) => {
                   const v = vehicleMap[tr.vehicle_id];
                   const statuses = allowedTripStatuses(tr.purpose);
+                  const done = tr.status === "arrived";
+                  const cancelled = tr.status === "cancelled";
                   return (
                     <div
                       key={tr.id}
-                      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                      className={`rounded-2xl border p-4 shadow-sm select-none ${
+                        done
+                          ? "border-emerald-300 bg-emerald-50/80 border-l-4 border-l-emerald-500"
+                          : cancelled
+                            ? "border-slate-200 bg-slate-50 opacity-70"
+                            : isActive
+                              ? "border-sky-300 bg-white border-l-4 border-l-sky-500"
+                              : "border-slate-200 bg-slate-50/80 border-l-4 border-l-slate-300"
+                      }`}
+                      onPointerDown={(e) => {
+                        if (queueRank == null || openCount <= 1 || done || cancelled)
+                          return;
+                        // ไม่รบกวนปุ่ม
+                        const tag = (e.target as HTMLElement).tagName;
+                        if (["BUTTON", "A", "INPUT", "SELECT", "TEXTAREA"].includes(tag))
+                          return;
+                        const pointerId = e.pointerId;
+                        const startY = e.clientY;
+                        let moved = false;
+                        const timer = window.setTimeout(() => {
+                          moved = true;
+                          void (async () => {
+                            try {
+                              setBusy(true);
+                              await moveTripQueueUp(tr.vehicle_id, tr.id);
+                              setMsg("กดค้าง — เลื่อนคิวขึ้นแล้ว");
+                              await reload();
+                            } catch (err: unknown) {
+                              setMsg(
+                                err instanceof Error ? err.message : "เลื่อนคิวไม่สำเร็จ"
+                              );
+                            } finally {
+                              setBusy(false);
+                            }
+                          })();
+                        }, 480);
+                        const clear = () => {
+                          window.clearTimeout(timer);
+                          window.removeEventListener("pointerup", clear);
+                          window.removeEventListener("pointercancel", clear);
+                          window.removeEventListener("pointermove", onMove);
+                        };
+                        const onMove = (ev: PointerEvent) => {
+                          if (Math.abs(ev.clientY - startY) > 12) clear();
+                        };
+                        window.addEventListener("pointerup", clear);
+                        window.addEventListener("pointercancel", clear);
+                        window.addEventListener("pointermove", onMove);
+                      }}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
-                          <p className="font-medium text-slate-900">
-                            {PURPOSE_LABEL[tr.purpose]} · {v?.plate_number || "รถ"}
+                          <p className="font-medium text-slate-900 flex flex-wrap items-center gap-2">
+                            <span>
+                              {PURPOSE_LABEL[tr.purpose]} · {v?.plate_number || "รถ"}
+                            </span>
+                            {queueRank != null && (
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  isActive
+                                    ? "bg-sky-600 text-white"
+                                    : "bg-slate-200 text-slate-700"
+                                }`}
+                              >
+                                คิว {queueRank}/{openCount}
+                              </span>
+                            )}
+                            {done && (
+                              <span className="rounded-full bg-emerald-600 text-white px-2 py-0.5 text-[10px] font-semibold">
+                                สำเร็จ
+                              </span>
+                            )}
+                            {queueRank != null && openCount > 1 && (
+                              <span className="inline-flex items-center gap-0.5 ml-1">
+                                <button
+                                  type="button"
+                                  title="เลื่อนขึ้น (คิวก่อนหน้า)"
+                                  disabled={busy || queueRank <= 1}
+                                  className="h-6 w-6 rounded-md border border-slate-200 bg-white text-xs text-slate-700 disabled:opacity-30 hover:bg-sky-50"
+                                  onClick={() =>
+                                    void (async () => {
+                                      try {
+                                        setBusy(true);
+                                        await moveTripQueueUp(tr.vehicle_id, tr.id);
+                                        setMsg("เลื่อนคิวขึ้นแล้ว");
+                                        await reload();
+                                      } catch (e: unknown) {
+                                        setMsg(
+                                          e instanceof Error
+                                            ? e.message
+                                            : "เลื่อนคิวไม่สำเร็จ"
+                                        );
+                                      } finally {
+                                        setBusy(false);
+                                      }
+                                    })()
+                                  }
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  title="เลื่อนลง"
+                                  disabled={busy || queueRank >= openCount}
+                                  className="h-6 w-6 rounded-md border border-slate-200 bg-white text-xs text-slate-700 disabled:opacity-30 hover:bg-sky-50"
+                                  onClick={() =>
+                                    void (async () => {
+                                      try {
+                                        setBusy(true);
+                                        await moveTripQueueDown(tr.vehicle_id, tr.id);
+                                        setMsg("เลื่อนคิวลงแล้ว");
+                                        await reload();
+                                      } catch (e: unknown) {
+                                        setMsg(
+                                          e instanceof Error
+                                            ? e.message
+                                            : "เลื่อนคิวไม่สำเร็จ"
+                                        );
+                                      } finally {
+                                        setBusy(false);
+                                      }
+                                    })()
+                                  }
+                                >
+                                  ↓
+                                </button>
+                              </span>
+                            )}
                           </p>
+                          {queueRank != null && openCount > 1 && (
+                            <p className="text-[10px] text-slate-400 mt-0.5">
+                              กด ↑↓ เพื่อสลับลำดับคิว · คิว 1 เท่านั้นที่ดำเนินการได้
+                            </p>
+                          )}
                           <p className="text-xs text-slate-500">
                             {(tr.from_label || "GPS") + " → " + (tr.to_label || "—")}
                             {tr.linked_task_title
                               ? ` · งาน: ${tr.linked_task_title}`
                               : ""}
                           </p>
-                          <p className="mt-1 text-xs">
+                          <p className="mt-1 text-xs flex flex-wrap gap-1 items-center">
                             <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium">
                               {TRIP_STATUS_LABEL[tr.status]}
                             </span>
+                            {tripIsOnBreak(tr.note) && tr.status !== "arrived" && (
+                              <span className="rounded-full bg-violet-100 text-violet-800 px-2 py-0.5 font-medium">
+                                พักระหว่างทาง
+                              </span>
+                            )}
+                            {tripRerouteSummary(tr.note) && (
+                              <span className="rounded-full bg-amber-100 text-amber-900 px-2 py-0.5 font-medium">
+                                เปลี่ยนเส้นทาง{tripRerouteSummary(tr.note) ? ` · ${tripRerouteSummary(tr.note)}` : ""}
+                              </span>
+                            )}
                             {tr.distance_km != null && (
                               <span className="ml-2 text-slate-600">
                                 {tr.distance_km} กม. · {tr.duration_minutes ?? "—"} นาที
@@ -1502,6 +1771,8 @@ export default function FleetClient({
                           )}
                         </div>
                         <div className="flex flex-wrap gap-1.5 items-center">
+                          {isActive && !done && !cancelled && (
+                            <>
                           {statuses
                             .filter((s) => s !== tr.status && s !== "planned")
                             .map((s) => (
@@ -1516,6 +1787,121 @@ export default function FleetClient({
                                 {TRIP_STATUS_LABEL[s]}
                               </Button>
                             ))}
+                            </>
+                          )}
+                          {!isActive && queueRank != null && queueRank > 1 && (
+                            <span className="text-[11px] text-slate-500 px-2">
+                              รอคิว — ดำเนินการได้เมื่อคิวก่อนหน้าถึงแล้ว
+                            </span>
+                          )}
+                          {isActive &&
+                            !done &&
+                            !cancelled &&
+                            tr.status === "planned" && (
+                              <Button
+                                size="sm"
+                                className="text-xs"
+                                disabled={busy}
+                                onClick={() =>
+                                  void (async () => {
+                                    try {
+                                      setBusy(true);
+                                      await continueTripLeg(tr.id);
+                                      setMsg("เริ่มเดินทางต่อ — บันทึกเวลา/พิกัดใหม่แล้ว");
+                                      await reload();
+                                    } catch (e: unknown) {
+                                      setMsg(
+                                        e instanceof Error ? e.message : "ไม่สำเร็จ"
+                                      );
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  })()
+                                }
+                              >
+                                เดินทางต่อ
+                              </Button>
+                            )}
+                          {isActive && tr.status !== "arrived" && tr.status !== "cancelled" && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-xs"
+                                disabled={busy}
+                                onClick={() =>
+                                  void (async () => {
+                                    try {
+                                      setBusy(true);
+                                      const on = !tripIsOnBreak(tr.note);
+                                      await setTripOnBreak(
+                                        tr.id,
+                                        on,
+                                        on ? "พัก/แวะ" : undefined
+                                      );
+                                      setMsg(on ? "ตั้งพักระหว่างทางแล้ว" : "กลับเส้นทางแล้ว");
+                                      await reload();
+                                    } catch (e: unknown) {
+                                      setMsg(e instanceof Error ? e.message : "ไม่สำเร็จ");
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  })()
+                                }
+                              >
+                                {tripIsOnBreak(tr.note) ? "กลับวิ่ง" : "พักระหว่างทาง"}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-xs border-amber-300 text-amber-900"
+                                disabled={busy}
+                                onClick={() => {
+                                  setLegPanel({
+                                    tripId: tr.id,
+                                    vehicleId: tr.vehicle_id,
+                                  });
+                                  setLegForm({
+                                    to_project_id: "",
+                                    purpose: tr.purpose,
+                                    linked_task_id: "",
+                                  });
+                                }}
+                              >
+                                เพิ่มเส้นทาง
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-xs border-rose-200 text-rose-700"
+                                disabled={busy}
+                                onClick={() =>
+                                  void (async () => {
+                                    if (
+                                      !confirm(
+                                        "ยกเลิกขา/ทริปนี้? งานที่ลิงก์จะถูกแปะว่าต้องจัดคิวใหม่"
+                                      )
+                                    )
+                                      return;
+                                    try {
+                                      setBusy(true);
+                                      await cancelTripLeg(tr.id);
+                                      setMsg("ยกเลิกเส้นทางแล้ว");
+                                      await reload();
+                                    } catch (e: unknown) {
+                                      setMsg(
+                                        e instanceof Error ? e.message : "ยกเลิกไม่สำเร็จ"
+                                      );
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  })()
+                                }
+                              >
+                                ยกเลิกขา
+                              </Button>
+                            </>
+                          )}
                           <button
                             type="button"
                             className="text-xs text-sky-600 hover:underline px-1"
@@ -1535,9 +1921,135 @@ export default function FleetClient({
                     </div>
                   );
                 })}
-                {!trips.length && (
-                  <p className="text-center text-sm text-slate-400 py-8">ยังไม่มีทริป</p>
+                {!rankedTripCards.length && (
+                  <p className="text-center text-sm text-slate-400 py-8">
+                    {trips.length ? "ไม่พบทริปตามตัวกรอง" : "ยังไม่มีทริป"}
+                  </p>
                 )}
+
+            {legPanel && (
+              <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-3">
+                <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 shadow-xl space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900">เพิ่มเส้นทาง (สอดคิว)</p>
+                      <p className="text-[11px] text-slate-500">
+                        ขาใหม่ไปก่อน · งานเดิมถูกเลื่อนเป็นรอคิว · ค่าน้ำมันตัดที่ปลายทางที่กดถึงแล้ว
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="text-slate-400 text-sm"
+                      onClick={() => setLegPanel(null)}
+                    >
+                      ปิด
+                    </button>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-500">โปรเจกต์ปลายทาง *</label>
+                    <select
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                      value={legForm.to_project_id}
+                      onChange={(e) =>
+                        setLegForm((f) => ({
+                          ...f,
+                          to_project_id: e.target.value,
+                          linked_task_id: "",
+                        }))
+                      }
+                    >
+                      <option value="">— เลือกโปรเจกต์ —</option>
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-500">หมวดงาน</label>
+                    <select
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                      value={legForm.purpose}
+                      onChange={(e) =>
+                        setLegForm((f) => ({
+                          ...f,
+                          purpose: e.target.value as TripPurpose,
+                          linked_task_id: "",
+                        }))
+                      }
+                    >
+                      {Object.entries(PURPOSE_LABEL).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-500">งานที่ปลายทาง (จากคุมไซต์)</label>
+                    <select
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                      value={legForm.linked_task_id}
+                      onChange={(e) =>
+                        setLegForm((f) => ({ ...f, linked_task_id: e.target.value }))
+                      }
+                    >
+                      <option value="">— ไม่ผูกงาน / เลือกภายหลัง —</option>
+                      {legTasks.map((tk) => (
+                        <option key={tk.id} value={tk.id}>
+                          {tk.title}
+                        </option>
+                      ))}
+                    </select>
+                    {legForm.to_project_id && !legTasks.length && (
+                      <p className="mt-1 text-[10px] text-amber-700">
+                        ไม่พบงานหมวดนี้ที่ปลายทาง — สร้างในคุมไซต์ก่อน หรือไม่ผูกก็ได้
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex gap-2 pt-1">
+                    <Button
+                      className="flex-1"
+                      disabled={busy || !legForm.to_project_id || !orgId}
+                      onClick={() =>
+                        void (async () => {
+                          if (!legPanel || !orgId) return;
+                          try {
+                            setBusy(true);
+                            const task = legTasks.find(
+                              (x) => x.id === legForm.linked_task_id
+                            );
+                            const res = await addDeliveryLeg({
+                              organization_id: orgId,
+                              vehicle_id: legPanel.vehicleId,
+                              current_trip_id: legPanel.tripId,
+                              to_project_id: legForm.to_project_id,
+                              purpose: legForm.purpose,
+                              linked_task_id: legForm.linked_task_id || null,
+                              linked_task_title: task?.title || null,
+                            });
+                            setMsg(res.message);
+                            setLegPanel(null);
+                            await reload();
+                          } catch (e: unknown) {
+                            setMsg(e instanceof Error ? e.message : "เพิ่มเส้นทางไม่สำเร็จ");
+                          } finally {
+                            setBusy(false);
+                          }
+                        })()
+                      }
+                    >
+                      ยืนยันเพิ่มเส้นทาง
+                    </Button>
+                    <Button variant="outline" onClick={() => setLegPanel(null)}>
+                      ยกเลิก
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+
               </div>
             </div>
           )}

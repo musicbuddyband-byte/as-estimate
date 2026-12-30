@@ -64,6 +64,8 @@ export type VehicleTrip = {
   last_status_by_name?: string | null;
   last_status_by_email?: string | null;
   last_status_at?: string | null;
+  /** ลำดับคิวเปิด 1 = วิ่งก่อน (ค่าน้อยกว่า = ก่อน) */
+  queue_sort?: number | null;
 };
 
 export const PURPOSE_LABEL: Record<TripPurpose, string> = {
@@ -80,6 +82,23 @@ export const TRIP_STATUS_LABEL: Record<TripStatus, string> = {
   arrived: "ถึงแล้ว",
   cancelled: "ยกเลิก",
 };
+
+/** เก็บใน note — ไม่ต้อง migrate enum */
+export const TRIP_NOTE_BREAK = "[พักระหว่างทาง]";
+export const TRIP_NOTE_REROUTE_PREFIX = "[เปลี่ยนเส้นทาง]";
+
+export function tripIsOnBreak(note: string | null | undefined) {
+  return (note || "").includes(TRIP_NOTE_BREAK);
+}
+
+export function tripRerouteSummary(note: string | null | undefined): string | null {
+  const n = note || "";
+  const i = n.lastIndexOf(TRIP_NOTE_REROUTE_PREFIX);
+  if (i < 0) return null;
+  const line = n.slice(i).split("\n")[0];
+  const text = line.replace(TRIP_NOTE_REROUTE_PREFIX, "").trim();
+  return text || "เปลี่ยนปลายทาง";
+}
 
 /** หมวดงานคุมไซต์ที่ดึงมาผูกทริป (ค่าจริงจาก site-ops TaskType) */
 export function taskTypesForPurpose(purpose: TripPurpose): string[] {
@@ -505,7 +524,7 @@ async function syncLinkedTaskStatus(
 
 /** สร้างรายจ่ายค่าน้ำมันที่โปรเจกต์ — ใช้ตาราง project_cash_entries (เดียวกับหน้ารายรับ-รายจ่าย) */
 async function postFuelExpense(trip: VehicleTrip): Promise<string | null> {
-  const projectId = trip.to_project_id || trip.from_project_id;
+  const projectId = trip.to_project_id;
   if (!projectId || !trip.fuel_cost) return null;
   const supabase = createClient();
   const {
@@ -570,6 +589,9 @@ export async function listTasksForTrip(opts: {
     const soft = rows.filter((t) => {
       const st = (t.status || "").toLowerCase();
       if (st === "done" || st === "cancelled") return false;
+      const order = (t.order_status || "").toLowerCase();
+      // สำเร็จรับของแล้ว — ไม่ให้เลือกวางแผนเส้นทางซ้ำจนกว่าจะยังไม่จบ
+      if (order === "received") return false;
       const type = (t.task_type || "normal").toLowerCase();
       return types.has(type);
     });
@@ -727,6 +749,528 @@ export async function deleteTrip(id: string) {
   await supabase.from("org_vehicle_trip_points").delete().eq("trip_id", id);
   const { error } = await supabase.from("org_vehicle_trips").delete().eq("id", id);
   if (error) throw new Error(error.message);
+}
+
+
+/**
+ * พักระหว่างทาง — บอร์ดสถานะจะโชว์「พักรถ」
+ * ไม่ตัดค่าใช้จ่าย ไม่เปลี่ยนปลายทาง
+ */
+export async function setTripOnBreak(tripId: string, onBreak: boolean, reason?: string) {
+  const supabase = createClient();
+  const { data: trip, error } = await supabase
+    .from("org_vehicle_trips")
+    .select("*")
+    .eq("id", tripId)
+    .single();
+  if (error || !trip) throw new Error(error?.message || "ไม่พบทริป");
+  if (trip.status === "arrived" || trip.status === "cancelled") {
+    throw new Error("ทริปจบแล้ว ตั้งพักไม่ได้");
+  }
+  let note = trip.note || "";
+  if (onBreak) {
+    if (!note.includes(TRIP_NOTE_BREAK)) {
+      note = `${note}\n${TRIP_NOTE_BREAK}${reason ? " " + reason : ""}`.trim();
+    }
+    // ถ้ายัง planned ให้ขยับเป็น delivering เพื่อให้บอร์ดรู้ว่าออกแล้ว
+    const patch: Record<string, unknown> = {
+      note,
+      updated_at: new Date().toISOString(),
+    };
+    if (trip.status === "planned") patch.status = "delivering";
+    try {
+      const gps = await getGpsPosition();
+      patch.last_lat = gps.lat;
+      patch.last_lng = gps.lng;
+      patch.last_gps_at = new Date().toISOString();
+    } catch { /* optional */ }
+    const { data, error: e2 } = await supabase
+      .from("org_vehicle_trips")
+      .update(patch)
+      .eq("id", tripId)
+      .select("*")
+      .single();
+    if (e2) throw new Error(e2.message);
+    return data as VehicleTrip;
+  }
+  note = note
+    .split("\n")
+    .filter((line: string) => !line.includes(TRIP_NOTE_BREAK))
+    .join("\n")
+    .trim();
+  const { data, error: e3 } = await supabase
+    .from("org_vehicle_trips")
+    .update({ note: note || null, updated_at: new Date().toISOString() })
+    .eq("id", tripId)
+    .select("*")
+    .single();
+  if (e3) throw new Error(e3.message);
+  return data as VehicleTrip;
+}
+
+/**
+ * เปลี่ยนปลายทางกลางทาง A → B
+ * - อัปเดต to_project_id / to_label เป็น B
+ * - บันทึกประวัติใน note
+ * - ค่าน้ำมันตอน「ถึงแล้ว」จะไป B เท่านั้น (ไม่ไป A)
+ * - งานที่ลิงก์เดิม (ที่ A) ใส่หมายเหตุว่าเปลี่ยนเส้นทาง
+ */
+export async function rerouteTrip(opts: {
+  tripId: string;
+  new_to_project_id: string;
+  new_to_label?: string;
+  clear_linked_task?: boolean;
+}) {
+  const supabase = createClient();
+  const { data: trip, error } = await supabase
+    .from("org_vehicle_trips")
+    .select("*")
+    .eq("id", opts.tripId)
+    .single();
+  if (error || !trip) throw new Error(error?.message || "ไม่พบทริป");
+  if (trip.status === "arrived" || trip.status === "cancelled") {
+    throw new Error("ทริปจบแล้ว เปลี่ยนเส้นทางไม่ได้");
+  }
+  if (!opts.new_to_project_id) throw new Error("เลือกปลายทางใหม่");
+
+  const { data: proj } = await supabase
+    .from("projects")
+    .select("name")
+    .eq("id", opts.new_to_project_id)
+    .maybeSingle();
+  const newLabel =
+    opts.new_to_label || (proj?.name as string) || "ปลายทางใหม่";
+
+  let oldLabel = trip.to_label || "";
+  if (!oldLabel && trip.to_project_id) {
+    const { data: oldP } = await supabase
+      .from("projects")
+      .select("name")
+      .eq("id", trip.to_project_id)
+      .maybeSingle();
+    oldLabel = (oldP?.name as string) || "ปลายทางเดิม";
+  }
+
+  const line = `${TRIP_NOTE_REROUTE_PREFIX} ${oldLabel || "A"} → ${newLabel} · ${new Date().toLocaleString("th-TH")}`;
+  // เอาเครื่องหมายพักออกเมื่อกลับวิ่ง
+  let note = (trip.note || "")
+    .split("\n")
+    .filter((l: string) => !l.includes(TRIP_NOTE_BREAK))
+    .join("\n")
+    .trim();
+  note = `${note}\n${line}`.trim();
+
+  const patch: Record<string, unknown> = {
+    to_project_id: opts.new_to_project_id,
+    to_label: newLabel,
+    note,
+    updated_at: new Date().toISOString(),
+    status: trip.status === "planned" ? "delivering" : trip.status,
+  };
+  if (opts.clear_linked_task !== false) {
+    patch.linked_task_id = null;
+    patch.linked_task_title = null;
+  }
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (user) {
+    const { data: prof } = await supabase
+      .from("profiles")
+      .select("full_name, email")
+      .eq("id", user.id)
+      .maybeSingle();
+    patch.last_status_by_user_id = user.id;
+    patch.last_status_by_name = prof?.full_name || null;
+    patch.last_status_by_email = prof?.email || user.email || null;
+    patch.last_status_at = new Date().toISOString();
+  }
+
+  try {
+    const gps = await getGpsPosition();
+    patch.last_lat = gps.lat;
+    patch.last_lng = gps.lng;
+    patch.last_gps_at = new Date().toISOString();
+  } catch { /* optional */ }
+
+  const { data: updated, error: e2 } = await supabase
+    .from("org_vehicle_trips")
+    .update(patch)
+    .eq("id", opts.tripId)
+    .select("*")
+    .single();
+  if (e2) throw new Error(e2.message);
+
+  // แจ้งงานเดิมที่ A (ถ้ามี) ว่าไม่มาแล้ว
+  if (trip.linked_task_id) {
+    const { data: task } = await supabase
+      .from("project_tasks")
+      .select("id, note")
+      .eq("id", trip.linked_task_id)
+      .maybeSingle();
+    if (task) {
+      const tnote = `${task.note || ""}\n[ฟลีต] เปลี่ยนเส้นทาง ไม่ไปปลายทางนี้แล้ว → ไป「${newLabel}」`.trim();
+      await supabase
+        .from("project_tasks")
+        .update({
+          note: tnote,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", task.id);
+    }
+  }
+
+  return updated as VehicleTrip;
+}
+
+
+/** หมายเหตุคิวจัดส่งบนงานคุมไซต์ */
+export const TASK_NOTE_QUEUE = "[รอคิวจัดส่ง]";
+export const TASK_NOTE_DEFER = "[เลื่อนจัดส่ง]";
+
+/**
+ * เพิ่มเส้นทาง (ขาถัดไป) แทนการทับปลายทางเดิม
+ * - สร้างทริปใหม่ไปโปรเจกต์ B + ผูกงาน (ถ้ามี)
+ * - งานที่ A ถูกแปะว่าเลื่อน/รอคิว อันดับ 2+
+ * - ทริปเดิมยังอยู่ ยกเลิกได้แยก
+ * ค่าน้ำมันตัดที่ปลายทางของทริปที่กด「ถึงแล้ว」เท่านั้น
+ */
+export async function addDeliveryLeg(opts: {
+  organization_id: string;
+  vehicle_id: string;
+  /** ทริปปัจจุบันที่กำลังทำ (ขา A) — ถ้ามี */
+  current_trip_id?: string | null;
+  to_project_id: string;
+  to_label?: string;
+  purpose: TripPurpose;
+  linked_task_id?: string | null;
+  linked_task_title?: string | null;
+  note?: string;
+}): Promise<{ newTrip: VehicleTrip; queuePosition: number; message: string }> {
+  const supabase = createClient();
+  if (!opts.to_project_id) throw new Error("เลือกปลายทาง");
+
+  const { data: proj } = await supabase
+    .from("projects")
+    .select("name")
+    .eq("id", opts.to_project_id)
+    .maybeSingle();
+  const toLabel = opts.to_label || (proj?.name as string) || "ปลายทาง";
+
+  // นับคิวทริปเปิดของรถคันนี้
+  const { data: openTrips } = await supabase
+    .from("org_vehicle_trips")
+    .select("id, status, to_label, linked_task_id, note")
+    .eq("vehicle_id", opts.vehicle_id)
+    .neq("status", "arrived")
+    .neq("status", "cancelled");
+  const openCount = (openTrips || []).length;
+  const queuePosition = openCount + 1; // ขาใหม่เป็นคิวปัจจุบันที่วิ่งก่อน ถ้าจะสอดหน้า
+
+  // งานเดิมบนทริปปัจจุบัน → เลื่อนคิว
+  if (opts.current_trip_id) {
+    const { data: cur } = await supabase
+      .from("org_vehicle_trips")
+      .select("*")
+      .eq("id", opts.current_trip_id)
+      .maybeSingle();
+    if (cur?.linked_task_id) {
+      const { data: task } = await supabase
+        .from("project_tasks")
+        .select("id, note, title")
+        .eq("id", cur.linked_task_id)
+        .maybeSingle();
+      if (task) {
+        const line = `${TASK_NOTE_QUEUE} อันดับ 2 · เลื่อนจัดส่ง — มีของแล้วแต่รถไป「${toLabel}」ก่อน · ${new Date().toLocaleString("th-TH")}`;
+        const tnote = `${task.note || ""}\n${line}`.trim();
+        await supabase
+          .from("project_tasks")
+          .update({
+            note: tnote,
+            // ยังไม่ received — เตือนรอคิว
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", task.id);
+      }
+      // แปะ note บนทริปเดิมด้วย
+      const cnote = `${cur.note || ""}\n${TASK_NOTE_DEFER} รอคิวหลัง「${toLabel}」`.trim();
+      await supabase
+        .from("org_vehicle_trips")
+        .update({ note: cnote, updated_at: new Date().toISOString() })
+        .eq("id", cur.id);
+    }
+  }
+
+  // สร้างทริปขาใหม่ (ปัจจุบัน)
+  const newTrip = await createTripFromGps({
+    organization_id: opts.organization_id,
+    vehicle_id: opts.vehicle_id,
+    to_project_id: opts.to_project_id,
+    to_label: toLabel,
+    purpose: opts.purpose,
+    linked_task_id: opts.linked_task_id || null,
+    linked_task_title: opts.linked_task_title || null,
+    note:
+      (opts.note || "") +
+      (openCount > 0
+        ? `\n[เพิ่มเส้นทาง] สอดคิวหน้า · มีอีก ${openCount} ขาที่รอ`
+        : "\n[เพิ่มเส้นทาง]"),
+  });
+
+  // สอดเป็นคิว 1 · ขาอื่นเลื่อนลง
+  try {
+    const ids = [newTrip.id, ...((openTrips || []).map((t: { id: string }) => t.id))];
+    await reorderVehicleTripQueue(ids);
+  } catch {
+    /* คอลัมน์ queue_sort อาจยังไม่มี — ยังใช้ created_at fallback ใน reorder */
+  }
+
+  // งานปลายทาง B — แปะว่าเป็นคิวปัจจุบัน
+  if (opts.linked_task_id) {
+    const { data: taskB } = await supabase
+      .from("project_tasks")
+      .select("id, note")
+      .eq("id", opts.linked_task_id)
+      .maybeSingle();
+    if (taskB) {
+      const line = `[ฟลีต] กำลังจัดส่ง · คิวปัจจุบัน (มี ${openCount} ไซต์รอคิวหลังจากนี้)`;
+      await supabase
+        .from("project_tasks")
+        .update({
+          note: `${taskB.note || ""}\n${line}`.trim(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", taskB.id);
+    }
+  }
+
+  return {
+    newTrip,
+    queuePosition: 1,
+    message: `เพิ่มเส้นทางไป「${toLabel}」แล้ว · งานเดิมถูกเลื่อนเป็นรอคิว`,
+  };
+}
+
+/** ยกเลิกทริป/ขาหนึ่ง — งานที่ลิงก์ได้โน้ตว่ายกเลิกการวิ่งนี้ */
+/**
+ * เริ่มขาถัดไป (คิวที่ขึ้นมาเป็นอันดับ 1) — บันทึกเวลา/พิกัดใหม่
+ * ไม่ตัดค่าน้ำมันจนกว่าจะกดถึงแล้ว
+ */
+
+/**
+ * จัดลำดับคิวทริปเปิดของรถคันหนึ่ง
+ * orderedOpenTripIds[0] = คิว 1 (วิ่งก่อน)
+ * เขียน queue_sort = 1,2,3...
+ */
+export async function reorderVehicleTripQueue(orderedOpenTripIds: string[]) {
+  if (!orderedOpenTripIds.length) return;
+  const supabase = createClient();
+  const now = new Date().toISOString();
+  for (let i = 0; i < orderedOpenTripIds.length; i++) {
+    const id = orderedOpenTripIds[i];
+    const { error } = await supabase
+      .from("org_vehicle_trips")
+      .update({ queue_sort: i + 1, updated_at: now })
+      .eq("id", id);
+    if (error) {
+      // ถ้ายังไม่มีคอลัมน์ queue_sort — fallback สลับ created_at ให้คิว 1 ใหม่สุด
+      if (String(error.message || "").toLowerCase().includes("queue_sort")) {
+        const ts = new Date(Date.now() - i * 1000).toISOString();
+        const { error: e2 } = await supabase
+          .from("org_vehicle_trips")
+          .update({ created_at: ts })
+          .eq("id", id);
+        if (e2) throw new Error(e2.message);
+      } else {
+        throw new Error(error.message);
+      }
+    }
+  }
+}
+
+/** เลื่อนทริปในคิวขึ้น 1 ขั้น (เข้าใกล้คิว 1) */
+export async function moveTripQueueUp(vehicleId: string, tripId: string) {
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("org_vehicle_trips")
+    .select("id, queue_sort, created_at, status")
+    .eq("vehicle_id", vehicleId)
+    .neq("status", "arrived")
+    .neq("status", "cancelled");
+  if (error) throw new Error(error.message);
+  const open = sortOpenTripsForQueue((data as VehicleTrip[]) || []);
+  const idx = open.findIndex((t) => t.id === tripId);
+  if (idx <= 0) return open.map((t) => t.id); // อยู่บนสุดแล้ว
+  const ids = open.map((t) => t.id);
+  const tmp = ids[idx - 1];
+  ids[idx - 1] = ids[idx];
+  ids[idx] = tmp;
+  await reorderVehicleTripQueue(ids);
+  return ids;
+}
+
+/** เลื่อนทริปในคิวลง 1 ขั้น */
+export async function moveTripQueueDown(vehicleId: string, tripId: string) {
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("org_vehicle_trips")
+    .select("id, queue_sort, created_at, status")
+    .eq("vehicle_id", vehicleId)
+    .neq("status", "arrived")
+    .neq("status", "cancelled");
+  if (error) throw new Error(error.message);
+  const open = sortOpenTripsForQueue((data as VehicleTrip[]) || []);
+  const idx = open.findIndex((t) => t.id === tripId);
+  if (idx < 0 || idx >= open.length - 1) return open.map((t) => t.id);
+  const ids = open.map((t) => t.id);
+  const tmp = ids[idx + 1];
+  ids[idx + 1] = ids[idx];
+  ids[idx] = tmp;
+  await reorderVehicleTripQueue(ids);
+  return ids;
+}
+
+export function sortOpenTripsForQueue(trips: VehicleTrip[]): VehicleTrip[] {
+  return [...trips]
+    .filter((t) => t.status !== "arrived" && t.status !== "cancelled")
+    .sort((a, b) => {
+      const sa = a.queue_sort;
+      const sb = b.queue_sort;
+      if (sa != null && sb != null && sa !== sb) return sa - sb;
+      if (sa != null && sb == null) return -1;
+      if (sa == null && sb != null) return 1;
+      // fallback: ใหม่สุดก่อน (พฤติกรรมเดิมของเพิ่มเส้นทาง)
+      return (
+        new Date(b.created_at || 0).getTime() -
+        new Date(a.created_at || 0).getTime()
+      );
+    });
+}
+
+export async function continueTripLeg(tripId: string) {
+  const supabase = createClient();
+  const { data: trip, error } = await supabase
+    .from("org_vehicle_trips")
+    .select("*")
+    .eq("id", tripId)
+    .single();
+  if (error || !trip) throw new Error(error?.message || "ไม่พบทริป");
+  if (trip.status === "arrived" || trip.status === "cancelled") {
+    throw new Error("ทริปนี้จบหรือยกเลิกแล้ว");
+  }
+
+  let note = (trip.note || "")
+    .split("\n")
+    .filter((l: string) => !l.includes(TRIP_NOTE_BREAK))
+    .join("\n")
+    .trim();
+  note = `${note}\n[เดินทางต่อ] ${new Date().toLocaleString("th-TH")}`.trim();
+
+  const patch: Record<string, unknown> = {
+    status: "delivering",
+    note,
+    started_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    // รีเซ็ตค่าขาใหม่ — คิดกม./น้ำมันใหม่ตอนถึงแล้ว
+    distance_km: null,
+    duration_minutes: null,
+    fuel_cost: null,
+    fuel_liters: null,
+    finance_entry_id: null,
+    arrived_at: null,
+    end_lat: null,
+    end_lng: null,
+  };
+
+  try {
+    const gps = await getGpsPosition();
+    patch.start_lat = gps.lat;
+    patch.start_lng = gps.lng;
+    patch.last_lat = gps.lat;
+    patch.last_lng = gps.lng;
+    patch.last_gps_at = new Date().toISOString();
+  } catch {
+    /* optional */
+  }
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (user) {
+    const { data: prof } = await supabase
+      .from("profiles")
+      .select("full_name, email")
+      .eq("id", user.id)
+      .maybeSingle();
+    patch.last_status_by_user_id = user.id;
+    patch.last_status_by_name = prof?.full_name || null;
+    patch.last_status_by_email = prof?.email || user.email || null;
+    patch.last_status_at = new Date().toISOString();
+  }
+
+  const { data, error: e2 } = await supabase
+    .from("org_vehicle_trips")
+    .update(patch)
+    .eq("id", tripId)
+    .select("*")
+    .single();
+  if (e2) throw new Error(e2.message);
+
+  // แจ้งงานที่ลิงก์ — คิวปัจจุบัน
+  if (data.linked_task_id) {
+    const { data: task } = await supabase
+      .from("project_tasks")
+      .select("id, note")
+      .eq("id", data.linked_task_id)
+      .maybeSingle();
+    if (task) {
+      await supabase
+        .from("project_tasks")
+        .update({
+          note: `${task.note || ""}\n[ฟลีต] เริ่มเดินทางต่อ · คิวปัจจุบัน`.trim(),
+          order_status: "delivering",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", task.id);
+    }
+  }
+
+  return data as VehicleTrip;
+}
+
+export async function cancelTripLeg(tripId: string, reason?: string) {
+  const supabase = createClient();
+  const { data: trip, error } = await supabase
+    .from("org_vehicle_trips")
+    .select("*")
+    .eq("id", tripId)
+    .single();
+  if (error || !trip) throw new Error(error?.message || "ไม่พบทริป");
+  if (trip.status === "arrived") {
+    throw new Error("ทริปถึงแล้ว ยกเลิกขาไม่ได้ — ให้จัดการที่หน้างาน");
+  }
+
+  await setTripStatus({ tripId, status: "cancelled", syncTask: false });
+
+  if (trip.linked_task_id) {
+    const { data: task } = await supabase
+      .from("project_tasks")
+      .select("id, note")
+      .eq("id", trip.linked_task_id)
+      .maybeSingle();
+    if (task) {
+      const line = `[ฟลีต] ยกเลิกเส้นทางนี้${reason ? " · " + reason : ""} · ${new Date().toLocaleString("th-TH")} — ต้องจัดคิวใหม่`;
+      await supabase
+        .from("project_tasks")
+        .update({
+          note: `${task.note || ""}\n${line}`.trim(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", task.id);
+    }
+  }
+  return true;
 }
 
 export async function updateTrip(
@@ -1045,7 +1589,8 @@ export async function allocateFuelToProject(opts: {
  */
 export async function autoAllocateTripFuel(trip: VehicleTrip) {
   const cost = Number(trip.fuel_cost) || 0;
-  const projectId = trip.to_project_id || trip.from_project_id;
+  // สำคัญ: ใช้ปลายทางล่าสุดเท่านั้น — หลังเปลี่ยนเส้นทางต้องเป็น B ไม่ใช่ A
+  const projectId = trip.to_project_id;
   if (cost <= 0 || !projectId) return null;
   const bal = await getVehicleFuelBalance(trip.vehicle_id);
   if (bal <= 0) return null;
