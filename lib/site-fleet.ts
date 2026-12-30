@@ -503,44 +503,35 @@ async function syncLinkedTaskStatus(
     .eq("id", taskId);
 }
 
-/** สร้างรายจ่ายค่าน้ำมันที่โปรเจกต์ปลายทาง (หรือต้นทาง) */
+/** สร้างรายจ่ายค่าน้ำมันที่โปรเจกต์ — ใช้ตาราง project_cash_entries (เดียวกับหน้ารายรับ-รายจ่าย) */
 async function postFuelExpense(trip: VehicleTrip): Promise<string | null> {
   const projectId = trip.to_project_id || trip.from_project_id;
   if (!projectId || !trip.fuel_cost) return null;
   const supabase = createClient();
-  const title = `ค่าน้ำมันรถ · ทริป ${PURPOSE_LABEL[trip.purpose]} · ${Number(trip.distance_km || 0)} กม.`;
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const title =
+    `ค่าน้ำมันรถ · ทริป ${PURPOSE_LABEL[trip.purpose]} · ${Number(trip.distance_km || 0)} กม. · fleet:${trip.id.slice(0, 8)}`.slice(
+      0,
+      200
+    );
   const { data, error } = await supabase
-    .from("project_finance_entries")
+    .from("project_cash_entries")
     .insert({
       project_id: projectId,
       entry_type: "expense",
-      title: title.slice(0, 200),
+      title,
       amount: trip.fuel_cost,
       entry_date: new Date().toISOString().slice(0, 10),
       category: "ค่าดำเนินการ",
       cost_group: "other",
-      note: `fleet_trip:${trip.id} · ลิตร ${trip.fuel_liters ?? "-"} · GPS auto`,
-      paid: false,
+      is_settled: false,
+      created_by: user?.id || null,
     })
     .select("id")
     .maybeSingle();
-  // ถ้าชื่อตารางต่าง ลอง fallback
-  if (error) {
-    const { data: d2, error: e2 } = await supabase
-      .from("finance_entries")
-      .insert({
-        project_id: projectId,
-        type: "expense",
-        title: title.slice(0, 200),
-        amount: trip.fuel_cost,
-        date: new Date().toISOString().slice(0, 10),
-        note: `fleet_trip:${trip.id}`,
-      })
-      .select("id")
-      .maybeSingle();
-    if (e2) throw new Error(error.message + " / " + e2.message);
-    return d2?.id || null;
-  }
+  if (error) throw new Error("ส่งรายจ่ายน้ำมันไม่สำเร็จ: " + error.message);
   return data?.id || null;
 }
 
@@ -924,7 +915,7 @@ export async function refuelVehicle(opts: {
     ).data?.plate_number;
     const title = `เติมน้ำมันรถ ${plate || ""}`.trim();
     const { data: fin, error: finErr } = await supabase
-      .from("project_finance_entries")
+      .from("project_cash_entries")
       .insert({
         project_id: opts.project_id,
         entry_type: "expense",
@@ -933,12 +924,15 @@ export async function refuelVehicle(opts: {
         entry_date: new Date().toISOString().slice(0, 10),
         category: "ค่าดำเนินการ",
         cost_group: "other",
-        note: `fuel_refuel · vehicle:${opts.vehicle_id}${opts.liters ? ` · ${opts.liters} ล.` : ""}`,
-        paid: false,
+        is_settled: false,
+        created_by: actor.id,
       })
       .select("id")
       .maybeSingle();
-    if (!finErr) financeId = fin?.id || null;
+    if (finErr) {
+      throw new Error("บันทึกรายจ่ายเติมน้ำมันไม่สำเร็จ: " + finErr.message);
+    }
+    financeId = fin?.id || null;
   }
 
   const { data, error } = await supabase
@@ -996,22 +990,32 @@ export async function allocateFuelToProject(opts: {
         .maybeSingle()
     ).data?.plate_number;
     const title = `ค่าน้ำมันจัดสรร · รถ ${plate || ""}`.slice(0, 200);
+    const titleFull = (
+      title +
+      (opts.note ? ` · ${opts.note}` : "") +
+      ` · vehicle:${opts.vehicle_id.slice(0, 8)}`
+    ).slice(0, 200);
     const { data: fin, error: finErr } = await supabase
-      .from("project_finance_entries")
+      .from("project_cash_entries")
       .insert({
         project_id: opts.project_id,
         entry_type: "expense",
-        title,
+        title: titleFull,
         amount,
         entry_date: new Date().toISOString().slice(0, 10),
         category: "ค่าดำเนินการ",
         cost_group: "other",
-        note: `fuel_allocate · vehicle:${opts.vehicle_id}${opts.trip_id ? ` · trip:${opts.trip_id}` : ""}`,
-        paid: false,
+        is_settled: false,
+        created_by: actor.id,
       })
       .select("id")
       .maybeSingle();
-    if (!finErr) financeId = fin?.id || null;
+    if (finErr) {
+      throw new Error(
+        "จัดสรรแล้วแต่ส่งเข้าบัญชีรายรับ-รายจ่ายไม่สำเร็จ: " + finErr.message
+      );
+    }
+    financeId = fin?.id || null;
   }
 
   const { data, error } = await supabase
@@ -1055,4 +1059,48 @@ export async function autoAllocateTripFuel(trip: VehicleTrip) {
     note: `auto จากทริป · ประมาณ ฿${cost} ใช้จริงจัดสรร ฿${use}`,
     createFinanceEntry: true,
   });
+}
+
+
+/**
+ * ลบประวัติถังน้ำมัน + คืนยอด
+ * - allocate: ลบรายจ่ายใน project_cash_entries (ถ้ามี) แล้วลบแถว ledger → ยอดถังคืน
+ * - refuel: ลบแถว ledger → ยอดถังลด (เงินเติมหาย) — ถ้ามี finance_entry_id ลบรายจ่ายด้วย
+ */
+export async function reverseFuelLedgerEntry(ledgerId: string): Promise<void> {
+  const supabase = createClient();
+  const { data: row, error: readErr } = await supabase
+    .from("org_vehicle_fuel_ledger")
+    .select("*")
+    .eq("id", ledgerId)
+    .single();
+  if (readErr) throw new Error(readErr.message);
+  const r = row as FuelLedgerRow;
+
+  if (r.finance_entry_id) {
+    const { error: delFin } = await supabase
+      .from("project_cash_entries")
+      .delete()
+      .eq("id", r.finance_entry_id);
+    // ถ้าไม่มีแถวแล้วไม่ถือเป็น error ร้าย
+    if (delFin && !/0 rows|not found|No rows/i.test(delFin.message)) {
+      // ลองต่อไปแม้ลบ cash ไม่สำเร็จ
+      console.warn("reverse fuel cash entry:", delFin.message);
+    }
+  }
+
+  // เคลียร์ finance_entry_id บนทริปถ้าผูก
+  if (r.trip_id) {
+    await supabase
+      .from("org_vehicle_trips")
+      .update({ finance_entry_id: null, updated_at: new Date().toISOString() })
+      .eq("id", r.trip_id)
+      .eq("finance_entry_id", r.finance_entry_id || "");
+  }
+
+  const { error } = await supabase
+    .from("org_vehicle_fuel_ledger")
+    .delete()
+    .eq("id", ledgerId);
+  if (error) throw new Error(error.message);
 }

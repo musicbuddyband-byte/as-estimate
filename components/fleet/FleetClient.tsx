@@ -30,6 +30,7 @@ import {
   listFuelLedger,
   getVehicleFuelBalance,
   allocateFuelToProject,
+  reverseFuelLedgerEntry,
   type FuelLedgerRow,
   PURPOSE_LABEL,
   TRIP_STATUS_LABEL,
@@ -1259,14 +1260,19 @@ export default function FleetClient({
                 </p>
                 <ul className="max-h-64 overflow-y-auto divide-y text-sm">
                   {fuelLedger.map((r) => (
-                    <li key={r.id} className="px-4 py-2 flex justify-between gap-2">
-                      <span>
+                    <li key={r.id} className="px-4 py-2 flex justify-between gap-2 items-start">
+                      <span className="min-w-0 flex-1">
                         {r.entry_type === "refuel"
                           ? "เติม"
                           : r.entry_type === "allocate"
                             ? "จัดสรร"
                             : "ปรับ"}
                         {r.note ? ` · ${r.note}` : ""}
+                        {!r.finance_entry_id && r.entry_type === "allocate" && (
+                          <span className="ml-1 text-[10px] text-amber-600">
+                            (ยังไม่เข้าบัญชี — รายการก่อนแก้ระบบ)
+                          </span>
+                        )}
                         <span className="block text-[10px] text-slate-400">
                           {new Date(r.created_at).toLocaleString("th-TH")}
                           {r.created_by_name || r.created_by_email
@@ -1274,16 +1280,46 @@ export default function FleetClient({
                             : ""}
                         </span>
                       </span>
-                      <span
-                        className={`tabular-nums font-medium ${
-                          r.entry_type === "allocate"
-                            ? "text-rose-600"
-                            : "text-emerald-700"
-                        }`}
-                      >
-                        {r.entry_type === "allocate" ? "−" : "+"}
-                        {Number(r.amount_baht).toLocaleString("th-TH")}
-                      </span>
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <span
+                          className={`tabular-nums font-medium ${
+                            r.entry_type === "allocate"
+                              ? "text-rose-600"
+                              : "text-emerald-700"
+                          }`}
+                        >
+                          {r.entry_type === "allocate" ? "−" : "+"}
+                          {Number(r.amount_baht).toLocaleString("th-TH")}
+                        </span>
+                        <button
+                          type="button"
+                          className="text-[10px] text-slate-500 hover:text-rose-600"
+                          disabled={busy}
+                          onClick={() =>
+                            void (async () => {
+                              const msg =
+                                r.entry_type === "allocate"
+                                  ? "ลบการจัดสรรนี้? จะคืนยอดเข้าถังรถ และลบรายจ่ายในบัญชี (ถ้ามี)"
+                                  : "ลบรายการเติมนี้? ยอดถังจะลดลงตามจำนวนที่เติม";
+                              if (!confirm(msg)) return;
+                              try {
+                                setBusy(true);
+                                await reverseFuelLedgerEntry(r.id);
+                                setMsg("ลบประวัติและปรับยอดแล้ว");
+                                if (fuelVehicleId) await loadFuelPanel(fuelVehicleId);
+                              } catch (e: unknown) {
+                                setMsg(
+                                  e instanceof Error ? e.message : "ลบไม่สำเร็จ"
+                                );
+                              } finally {
+                                setBusy(false);
+                              }
+                            })()
+                          }
+                        >
+                          ลบ · คืนยอด
+                        </button>
+                      </div>
                     </li>
                   ))}
                   {!fuelLedger.length && (
