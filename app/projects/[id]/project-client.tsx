@@ -414,6 +414,16 @@ export default function ProjectClient({ projectId }: { projectId: string }) {
         return;
       }
 
+      // กันเปิด URL โปรเจกต์ที่อยู่ในถังขยะ (soft-delete)
+      const deletedAt = (data as { deleted_at?: string | null }).deleted_at;
+      if (deletedAt) {
+        alert(
+          "โปรเจกต์นี้อยู่ในถังขยะ — กู้คืนได้ที่หน้าแรกภายในเวลากู้คืน หรือรอระบบลบถาวร"
+        );
+        router.push("/");
+        return;
+      }
+
       setProject(data);
       setLoading(false);
 

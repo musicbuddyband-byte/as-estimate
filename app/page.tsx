@@ -25,6 +25,15 @@ import { isOrgMoneyAdmin } from "@/lib/site-crew";
 import OrgPeopleAdmin from "@/components/org/OrgPeopleAdmin";
 import OrgWageAdmin from "@/components/org/OrgWageAdmin";
 import OrgPayrollFinance from "@/components/org/OrgPayrollFinance";
+import {
+  softDeleteProject,
+  restoreProject,
+  listSoftDeletedProjects,
+  purgeExpiredDeletedProjects,
+  remainingGraceMs,
+  PROJECT_DELETE_GRACE_LABEL,
+  type SoftDeletedProject,
+} from "@/lib/site-project-delete";
 
 type Profile = {
   id: string;
@@ -44,6 +53,7 @@ type Project = {
   updated_at: string;
   organization_id?: string | null;
   access_role?: string;
+  deleted_at?: string | null;
 };
 
 function formatUpdatedAt(value: string | null | undefined) {
@@ -92,6 +102,8 @@ export default function HomePage() {
   const [query, setQuery] = useState("");
   const [orgId, setOrgId] = useState<string | null>(null);
   const [orgRole, setOrgRole] = useState<string | null>(null);
+  const [trashProjects, setTrashProjects] = useState<SoftDeletedProject[]>([]);
+  const [trashTick, setTrashTick] = useState(0);
   const [form, setForm] = useState({
     name: "",
     client_name: "",
@@ -113,9 +125,10 @@ export default function HomePage() {
       const { data, error } = await supabase
         .from("projects")
         .select(
-          "id, name, client_name, location, description, created_at, updated_at, organization_id, user_id"
+          "id, name, client_name, location, description, created_at, updated_at, organization_id, user_id, deleted_at"
         )
         .in("id", ids)
+        .is("deleted_at", null)
         .order("updated_at", { ascending: false });
 
       if (error) {
@@ -341,16 +354,51 @@ export default function HomePage() {
     }
   };
 
+  const loadTrash = async () => {
+    if (!orgId || !canSync) {
+      setTrashProjects([]);
+      return;
+    }
+    try {
+      const list = await listSoftDeletedProjects(orgId);
+      setTrashProjects(list);
+    } catch (e) {
+      console.warn("loadTrash", e);
+    }
+  };
+
   const handleDeleteProject = async (id: string, name: string) => {
-    if (!confirm(`ต้องการลบโปรเจกต์ "${name}" จริงหรือไม่?`)) return;
-
-    const supabase = createClient();
-    const { error } = await supabase.from("projects").delete().eq("id", id);
-
-    if (error) {
-      alert("ลบไม่สำเร็จ: " + error.message);
-    } else {
+    if (!canSync) {
+      alert("เฉพาะ Owner / Admin บริษัท เท่านั้นที่ลบโปรเจกต์ได้");
+      return;
+    }
+    if (
+      !confirm(
+        `ย้าย「${name}」เข้าถังขยะ?\n\nกู้คืนได้ภายใน ${PROJECT_DELETE_GRACE_LABEL} หลังจากนั้นระบบจะลบข้อมูลโปรเจกต์นี้ทั้งหมดถาวร`
+      )
+    )
+      return;
+    try {
+      await softDeleteProject(id);
       await loadProjects();
+      await loadTrash();
+      alert(
+        `ย้ายเข้าถังขยะแล้ว — กู้คืนได้ ${PROJECT_DELETE_GRACE_LABEL} (ช่วงทดสอบ)`
+      );
+    } catch (e: unknown) {
+      alert(e instanceof Error ? e.message : "ลบไม่สำเร็จ");
+    }
+  };
+
+  const handleRestoreProject = async (id: string, name: string) => {
+    try {
+      await restoreProject(id);
+      await loadProjects();
+      await loadTrash();
+      alert(`กู้คืน「${name}」แล้ว`);
+    } catch (e: unknown) {
+      alert(e instanceof Error ? e.message : "กู้คืนไม่สำเร็จ");
+      await loadTrash();
     }
   };
 
@@ -400,6 +448,25 @@ export default function HomePage() {
   }, [projects, query]);
 
   const canSync = isOrgMoneyAdmin(orgRole);
+
+  useEffect(() => {
+    if (!orgId || !canSync) return;
+    void loadTrash();
+    const id = window.setInterval(() => {
+      setTrashTick((n) => n + 1);
+      void (async () => {
+        const r = await purgeExpiredDeletedProjects(orgId);
+        if (r.purged.length) {
+          await loadTrash();
+          await loadProjects();
+        } else {
+          await loadTrash();
+        }
+      })();
+    }, 2000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orgId, canSync]);
 
   if (loading) {
     return (
@@ -833,6 +900,7 @@ export default function HomePage() {
                         >
                           เปิด
                         </Button>
+                        {canSync && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -844,12 +912,65 @@ export default function HomePage() {
                         >
                           ลบ
                         </Button>
+                        )}
                       </div>
                     </div>
                   </div>
                 </div>
               );
             })}
+          </div>
+        )}
+
+
+        {canSync && trashProjects.length > 0 && (
+          <div className="mt-8 rounded-2xl border border-rose-500/20 bg-rose-500/5 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-rose-200">
+                  ถังขยะโปรเจกต์
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  กู้คืนได้ภายใน {PROJECT_DELETE_GRACE_LABEL} · หมดเวลาแล้วระบบลบถาวร
+                  (ทดสอบใช้ช่วงสั้น)
+                </p>
+              </div>
+              <span className="text-[10px] text-slate-600">{trashTick >= 0 ? "" : ""}{trashProjects.length} รายการ</span>
+            </div>
+            <ul className="space-y-2">
+              {trashProjects.map((tp) => {
+                const left = remainingGraceMs(tp.deleted_at);
+                const sec = Math.ceil(left / 1000);
+                return (
+                  <li
+                    key={tp.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/20 px-3 py-2"
+                  >
+                    <div>
+                      <p className="text-sm text-white">{tp.name}</p>
+                      <p className="text-[10px] text-slate-500">
+                        {left > 0
+                          ? `เหลือเวลากู้คืน ~${sec} วินาที`
+                          : "หมดเวลากู้คืน — กำลังลบถาวร..."}
+                      </p>
+                    </div>
+                    {left > 0 ? (
+                      <Button
+                        size="sm"
+                        className="h-8 text-xs"
+                        onClick={() =>
+                          void handleRestoreProject(tp.id, tp.name)
+                        }
+                      >
+                        กู้คืน
+                      </Button>
+                    ) : (
+                      <span className="text-[10px] text-rose-400">ลบถาวร</span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
           </div>
         )}
 
